@@ -4,7 +4,9 @@
      mạng chậm quá 4 giây hoặc mất mạng => mở bản đã lưu trên máy.
    - Thư viện React, phông chữ: dùng bản đã lưu (nhanh), tự cập nhật ngầm.
    - Dữ liệu Google Sheet (Apps Script): không đụng tới — luôn gửi / nhận trực tiếp. */
-const CACHE = 'banhang-v2';
+// Tên bộ nhớ đệm gắn với thư mục của app: 2 app chung 1 địa chỉ (…/Ban-hang/ và …/Ban-hang-V2/) không xóa đệm của nhau
+const SCOPE = (self.registration && self.registration.scope) || '';
+const CACHE = 'bhv3|' + SCOPE; // không bắt đầu bằng 'banhang-' => sw.js bản cũ của app khác cùng địa chỉ không xóa nhầm
 const LIBS = [
   'https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js'
@@ -17,8 +19,8 @@ self.addEventListener('install', e => {
 });
 
 self.addEventListener('activate', e => {
-  // chỉ dọn bộ nhớ đệm CŨ CỦA APP NÀY (tên bắt đầu bằng 'banhang-'); không đụng bộ nhớ đệm của trang khác cùng tên miền
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.indexOf('banhang-') === 0 && k !== CACHE).map(k => caches.delete(k))))
+  // chỉ dọn bộ nhớ đệm CŨ của chính thư mục app này (+ tên 'banhang-v2' của bản sáng 13/12); không đụng đệm của app / trang khác cùng địa chỉ
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && (k.endsWith('|' + SCOPE) || k === 'banhang-v2')).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 

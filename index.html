@@ -1523,7 +1523,7 @@ const applyTheme = id => {
     el.textContent = themeCss(t);
     const m = document.querySelector('meta[name=theme-color]'); if (m) m.setAttribute('content', t.bar || themeScale(t.chinh)[700]);
 };
-try { applyTheme(localStorage.getItem(THEME_KEY) || 'earth'); } catch (e) { }
+try { applyTheme(localStorage.getItem(nsKey(THEME_KEY)) || 'earth'); } catch (e) { }
 // Màu nền app (riêng, chọn độc lập với bộ màu): 'auto' = nền theo bộ màu đang dùng
 const BG_KEY = 'bh_bg';
 const BGS = [
@@ -1541,7 +1541,7 @@ const applyBg = id => {
     if (!el) { el = document.createElement('style'); el.id = 'bg-css'; document.head.appendChild(el); }
     el.textContent = b.c ? `:root{--app-bg:${b.c};} body{background:${b.c} !important;}` : '';
 };
-try { applyBg(localStorage.getItem(BG_KEY) || 'auto'); } catch (e) { }
+try { applyBg(localStorage.getItem(nsKey(BG_KEY)) || 'auto'); } catch (e) { }
 
 /*@RULES-BEGIN — từ đây đến @RULES-END là quy tắc nghiệp vụ dùng chung: build.sh chép nguyên vùng này vào Code.gs để máy chủ kiểm tra giống hệt app. Chỉ để hàm thuần (không dùng giao diện khi chạy). */
 const DEFAULT_CATEGORIES = [
@@ -1658,9 +1658,24 @@ const canRemove = (user, col, item) => canDelete(user) ||
 const LS_MEM = {};
 // Trang thử nhiều máy (phonetest.html) đặt tên khung = 'bhns:<máy>': mỗi khung có phiên đăng nhập / hàng chờ / địa chỉ máy chủ riêng,
 // chỉ dữ liệu bản thử trên máy (LS_SHARED) là dùng chung giữa các khung để các "máy" thấy phiếu của nhau.
-const LS_NS = (() => { try { const m = /^bhns:([\w-]+)$/.exec((typeof window !== 'undefined' && window.name) || ''); return m ? m[1] + '::' : ''; } catch (e) { return ''; } })();
-const LS_SHARED = ['bh_test_db_v1', 'bh_local_db_v2', 'bh_demo_db_v2'];
-const nsKey = k => !LS_NS || LS_SHARED.includes(k) ? k : LS_NS + k;
+// (hàm khai báo kiểu function để dùng được ngay từ đầu file, kể cả lúc đọc màu giao diện khi vừa mở app)
+function lsNs() {
+    if (lsNs.v !== undefined) return lsNs.v;
+    let v = '';
+    try {
+        const m = /^bhns:([\w-]+)$/.exec((typeof window !== 'undefined' && window.name) || '');
+        if (m) v = m[1] + '::';
+        // Nhiều app chung 1 địa chỉ web (vd. …github.io/Ban-hang/ và …github.io/Ban-hang-V2/): trình duyệt dùng chung bộ nhớ cho cả địa chỉ
+        // => mỗi thư mục lưu riêng TẤT CẢ: URL máy chủ, phiên đăng nhập, hàng chờ, bộ nhớ đệm, màu giao diện… (2 bản không dính nhau)
+        else if (typeof location !== 'undefined' && /^https?:$/.test(location.protocol)) {
+            const seg = location.pathname.split('/').filter(Boolean);
+            if (seg.length > 1 || (seg.length === 1 && !/\.html?$/i.test(seg[0]))) v = 'p:' + seg[0] + '::';
+        }
+    } catch (e) { v = ''; }
+    return (lsNs.v = v);
+}
+function nsKey(k) { const p = lsNs(); return !p || ['bh_test_db_v1', 'bh_local_db_v2', 'bh_demo_db_v2'].indexOf(k) >= 0 ? k : p + k; }
+const LS_NS = lsNs();
 function lsGet(k) { k = nsKey(k); try { const v = localStorage.getItem(k); return v !== null ? v : (k in LS_MEM ? LS_MEM[k] : null); } catch (e) { return k in LS_MEM ? LS_MEM[k] : null; } }
 function lsSet(k, v) { k = nsKey(k); LS_MEM[k] = String(v); try { localStorage.setItem(k, v); return true; } catch (e) { return false; } } // false = bộ nhớ đầy / bị chặn
 function lsDel(k) { k = nsKey(k); delete LS_MEM[k]; try { localStorage.removeItem(k); } catch (e) { } }
@@ -3102,8 +3117,8 @@ function App() {
     const [debtView, setDebtView] = useState(null); // Báo Cáo Công Nợ: null | customer | supplier
     const [khoPop, setKhoPop] = useState(null); // hộp thoại chi tiết ô báo cáo Kho Hàng: ton | nhap | xuat | nv | dt
     const [cfView, setCfView] = useState('all'); // Lịch sử Thu/Chi: all | in | out
-    const [sqHidden, setSqHidden] = useState(() => { try { return JSON.parse(localStorage.getItem('bh_sq_fold') || '{}') || {}; } catch (e) { return {}; } });
-    const setSqFold = (k, v) => { const n = { ...sqHidden, [k]: v }; setSqHidden(n); try { localStorage.setItem('bh_sq_fold', JSON.stringify(n)); } catch (e) { /* bỏ qua */ } };
+    const [sqHidden, setSqHidden] = useState(() => { try { return JSON.parse(localStorage.getItem(nsKey('bh_sq_fold')) || '{}') || {}; } catch (e) { return {}; } });
+    const setSqFold = (k, v) => { const n = { ...sqHidden, [k]: v }; setSqHidden(n); try { localStorage.setItem(nsKey('bh_sq_fold'), JSON.stringify(n)); } catch (e) { /* bỏ qua */ } };
     // Tiêu đề khối có nút Ẩn/Hiện (nhớ trên máy này)
     const foldHead = (key, title) => { const hid = !!sqHidden[key];
         return h('button', { type: 'button', onClick: () => setSqFold(key, !hid), className: 'w-full flex justify-between items-center gap-3 text-left' },
@@ -6752,10 +6767,10 @@ function App() {
     /* ---------- MÀN HÌNH: PHIẾU GIAO HÀNG NHÂN VIÊN ---------- */
     /* ---------- MÀN HÌNH: CHUYỂN KHO ---------- */
     // Chọn màu sắc giao diện (lưu trên máy này)
-    const [themeId, setThemeId] = useState(() => { try { return localStorage.getItem(THEME_KEY) || 'earth'; } catch (e) { return 'earth'; } });
-    const [bgId, setBgId] = useState(() => { try { return localStorage.getItem(BG_KEY) || 'auto'; } catch (e) { return 'auto'; } });
-    const pickBg = id => { setBgId(id); applyBg(id); try { localStorage.setItem(BG_KEY, id); } catch (e) { } showToast(`Đã đổi màu nền: ${bgOf(id).name}`); };
-    const pickTheme = id => { setThemeId(id); applyTheme(id); try { localStorage.setItem(THEME_KEY, id); } catch (e) { } showToast(`Đã đổi màu: ${themeOf(id).name}`); };
+    const [themeId, setThemeId] = useState(() => { try { return localStorage.getItem(nsKey(THEME_KEY)) || 'earth'; } catch (e) { return 'earth'; } });
+    const [bgId, setBgId] = useState(() => { try { return localStorage.getItem(nsKey(BG_KEY)) || 'auto'; } catch (e) { return 'auto'; } });
+    const pickBg = id => { setBgId(id); applyBg(id); try { localStorage.setItem(nsKey(BG_KEY), id); } catch (e) { } showToast(`Đã đổi màu nền: ${bgOf(id).name}`); };
+    const pickTheme = id => { setThemeId(id); applyTheme(id); try { localStorage.setItem(nsKey(THEME_KEY), id); } catch (e) { } showToast(`Đã đổi màu: ${themeOf(id).name}`); };
     const renderThemePicker = () => { const open = !!sqHidden['themeOpen'], cur = themeOf(themeId);
         const sw = (t, cls) => { const g = themeScale(t.chinh); return h('div', { className: `flex rounded-lg overflow-hidden shadow-sm ${cls}` },
             h('span', { style: { flex: 3, background: t.chinh } }), h('span', { style: { flex: 2, background: t.phu } }), h('span', { style: { flex: 1.5, background: t.nhan } }), h('span', { style: { flex: 1, background: tintedGray(t.chinh, .945) } })); };
@@ -7123,3 +7138,4 @@ if ('serviceWorker' in navigator && /^(https:|http:\/\/(localhost|127\.0\.0\.1))
 </script>
 </body>
 </html>
+<!--BAN-MOI--><!--BAN-MOI-->
