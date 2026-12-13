@@ -40,7 +40,12 @@ self.addEventListener('fetch', e => {
       timeout(4000, fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }))).then(res => {
         if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(key, copy)); }
         return res;
-      }).catch(() => caches.match(key).then(r => r || caches.match('./index.html')).then(r => r || caches.match('./')))
+      }).catch(() => {
+        // chỉ lấy trong bộ nhớ của CHÍNH app này (không lấy nhầm đệm của app / thư mục khác cùng địa chỉ);
+        // trang khác (vd. demo.html) chưa lưu thì KHÔNG mở thay bằng app thật
+        const sc = SCOPE || new URL('./', self.location.href).href, isApp = url.pathname === new URL(sc).pathname || /\/index\.html$/.test(url.pathname);
+        return caches.open(CACHE).then(c => c.match(key).then(r => r || (isApp ? c.match(new URL('./index.html', sc).href) : null)).then(r => r || (isApp ? c.match(sc) : null)));
+      })
         .then(r => r || new Response('<meta charset="utf-8"><p style="font:16px sans-serif;padding:24px">Không có mạng và chưa có bản lưu trên máy. Hãy mở app 1 lần khi có mạng.</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
     );
     return;
