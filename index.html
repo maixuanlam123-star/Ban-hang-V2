@@ -1462,7 +1462,7 @@ const DEMO_MODE = false;
 const TEST_BUILD = false;
 const EGGS_PER_DAY = 300;
 const APP_VERSION = '3.0';
-const APP_API = 'bh-1.10'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
+const APP_API = 'bh-1.11'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
 // Mọi màu của app đi qua biến CSS --color-*. Mỗi bộ màu gồm 4 nhóm, mỗi nhóm sinh thang 50…950 từ 1 màu gốc:
@@ -2127,13 +2127,17 @@ function retSlipPrep(rec, records) {
     if (!line) return 'Phiếu trả hàng phải gắn với 1 dòng của đơn hàng đã bán';
     if (!isApproved(line)) return 'Đơn hàng chưa được duyệt — chưa ghi trả hàng được';
     if (String(rec.date) < String(line.date)) return 'Ngày trả hàng không được trước ngày bán';
-    const left = num(line.quantity) - slipQtyOf((records || []).filter(r => String(r.id) !== String(rec.id)), line.id);
+    const others = (records || []).filter(r => String(r.id) !== String(rec.id) && r.type === 'trahang' && isLive(r) && String(r.retLineId || '') === String(line.id));
+    const doneQ = others.reduce((a, r) => a + num(r.quantity), 0), doneC = others.reduce((a, r) => a + num(r.totalPrice), 0);
+    const left = num(line.quantity) - doneQ;
     if (rec.quantity > left) return `Số hàng trả ${dayText(rec.quantity)} vượt số còn lại của đơn ${line.orderNo || line.ticketNo || ''} (${dayText(Math.max(0, left))})`;
     rec.retLineId = String(line.id); rec.retOrder = String(line.orderNo || line.ticketNo || '');
     rec.categoryId = line.categoryId; rec.itemType = line.itemType; rec.partnerId = line.partnerId || ''; rec.partner = line.partner || ''; rec.buyerName = line.buyerName || '';
     rec.warehouseId = whOf(line); rec.staffId = ''; rec.staff = ''; rec.paidAmount = 0;
     rec.price = num(line.price);
-    const credit = num(line.quantity) ? Math.round(rec.quantity * num(line.totalPrice) / num(line.quantity)) : 0;
+    // Tiền giảm tính dồn: (tổng tiền tương ứng số đã trả sau phiếu này) − (tiền các phiếu trước đã giảm) => trả nhiều lần không lệch do làm tròn, trả hết = đúng thành tiền dòng
+    const Q = num(line.quantity), T = num(line.totalPrice);
+    const credit = Q ? Math.min(rec.quantity * rec.price, Math.max(0, (rec.quantity === left ? T : Math.round(T * (doneQ + rec.quantity) / Q)) - doneC)) : 0;
     rec.discount = Math.max(0, rec.quantity * rec.price - credit);
     return null;
 }
@@ -2147,7 +2151,6 @@ function prepareRecordLocal(rec, records, L, payments) {
     else if (rec.quantity <= 0) return 'Số lượng phải lớn hơn 0';
     if (rec.type === 'xuatnv' || rec.type === 'nopve' || rec.type === 'chuyenkho') rec.price = 0;
     if (rec.type === 'trahang') { const e = retSlipPrep(rec, records); if (e) return e; }
-    if (rec.type === 'xuat') { const sq = slipQtyOf(records, rec.id); if (sq && rec.quantity < sq) return `Dòng đơn này đã có phiếu trả hàng ${dayText(sq)} — số lượng không được nhỏ hơn số đã trả.`; }
     // Giảm giá đơn hàng (phần chia cho dòng này) được trừ thẳng vào thành tiền; phiếu trả hàng: phần giảm giá tương ứng số hàng trả
     rec.discount = (rec.type === 'xuat' || rec.type === 'trahang') ? Math.min(Math.max(0, num(rec.discount)), rec.quantity * rec.price) : 0;
     rec.totalPrice = rec.quantity * rec.price - rec.discount;
@@ -2190,6 +2193,14 @@ function prepareRecordLocal(rec, records, L, payments) {
     linkRecord(rec, L);
     if (!rec.ticketNo || records.some(r => r.ticketNo === rec.ticketNo && String(r.id) !== String(rec.id))) rec.ticketNo = generateTicketNo(rec.type, records);
     const old = records.find(r => String(r.id) === String(rec.id));
+    // Dòng đơn đã có phiếu trả hàng: phiếu trả lấy khách/ngày/kho/loại hàng/giá từ dòng này => không được đổi các thông tin đó (chỉ sửa ghi chú)
+    if (old && old.type === 'xuat' && slipQtyOf(records, old.id)) {
+        const same = (a, b) => String(a == null ? '' : a) === String(b == null ? '' : b);
+        const diff = rec.type !== 'xuat' ? 'loại phiếu' : !same(rec.date, old.date) ? 'ngày bán' : idOf(recPartner(L, rec)) !== idOf(recPartner(L, old)) || (!rec.partnerId && !same(rec.partner, old.partner)) ? 'khách hàng'
+            : whOf(rec) !== whOf(old) ? 'kho' : idOf(recCat(L, rec)) !== idOf(recCat(L, old)) ? 'loại hàng' : rec.quantity !== num(old.quantity) ? 'số lượng'
+            : rec.price !== num(old.price) ? 'đơn giá' : rec.discount !== num(old.discount) ? 'giảm giá' : !same(rec.orderNo, old.orderNo) ? 'mã đơn' : '';
+        if (diff) return `Đơn ${old.orderNo || old.ticketNo || ''} đã có phiếu trả hàng — không sửa được ${diff} (chỉ sửa được ghi chú). Muốn sửa thì xóa phiếu trả hàng trước (ở Nhật Ký Chung).`;
+    }
     return stockError(rec, records, L, true) || (old ? timelineError(records, L, rec, old, true) || debtGuardError(records, payments, L, rec, old) : null)
         || ((rec.type === 'nopve' || rec.type === 'giaokhach' || (old && (old.type === 'nopve' || old.type === 'giaokhach')))
             ? cashGuardError(L, records, payments, replaceIn(records, old, rec), payments, [staffOfCash(L, rec), staffOfCash(L, old)], rec.type === 'nopve' && !old ? 'nộp' : 'sửa') : null);
@@ -5468,7 +5479,8 @@ function App() {
     /* ---------- TRẢ HÀNG: NV giao không hết, mang hàng về => giảm số lượng trên đơn (hàng tự về kho, khách nợ giảm) ---------- */
     const retLines = key => orderRecsOf(key).map(effLine).filter(r => num(r.quantity) > 0); // số còn lại trên đơn (đã trừ phiếu trả hàng riêng)
     // Đơn thuộc kỳ đã khóa sổ: không sửa được đơn gốc => ghi PHIẾU TRẢ HÀNG riêng, ngày trả = hôm nay
-    const retBySlip = key => { const r0 = orderRecsOf(key)[0]; return !!(r0 && lockDate && isLocked(lockDate, r0.date)); };
+    // Đơn đã có phiếu trả hàng (kể cả sau khi mở khóa sổ) cũng tiếp tục ghi bằng phiếu trả hàng, không sửa đơn gốc
+    const retBySlip = key => { const rs = orderRecsOf(key), r0 = rs[0]; return !!(r0 && ((lockDate && isLocked(lockDate, r0.date)) || rs.some(r => slipQtyOf(records, r.id)))); };
     const retUnit = r => r.inputMode === 'day' ? 'day' : 'qua';
     const retUnitOf = (r, map) => (map && map['u:' + r.id]) || retUnit(r); // đơn vị người dùng chọn khi ghi hàng trả
     // map {recId: 'số nhập'} => [{ r, q (quả), name, price }] ; lỗi => chuỗi thông báo
