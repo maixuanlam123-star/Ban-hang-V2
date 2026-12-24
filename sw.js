@@ -1,7 +1,7 @@
 /* Bán Hàng — cho phép mở app khi không có mạng.
    Đặt file này CÙNG THƯ MỤC với index.html trên GitHub Pages.
-   - Trang app: lấy bản mới trên mạng trước (cập nhật ngay khi bạn đưa index.html mới lên);
-     mạng chậm quá 4 giây hoặc mất mạng => mở bản đã lưu trên máy.
+   - Trang app: hỏi bản mới trên mạng trước (cập nhật ngay khi bạn đưa index.html mới lên);
+     mạng chậm quá 1,5 giây hoặc mất mạng => mở bản đã lưu trên máy, bản mới tải ngầm và dùng ở lần mở sau.
    - Thư viện React, phông chữ: dùng bản đã lưu (nhanh), tự cập nhật ngầm.
    - Dữ liệu Google Sheet (Apps Script): không đụng tới — luôn gửi / nhận trực tiếp. */
 // Tên bộ nhớ đệm gắn với thư mục của app: 2 app chung 1 địa chỉ (…/Ban-hang/ và …/Ban-hang-V2/) không xóa đệm của nhau
@@ -35,19 +35,20 @@ self.addEventListener('fetch', e => {
   // Trang app (index.html, demo.html…): mạng trước, mất mạng => bản đã lưu
   if (req.mode === 'navigate') {
     const key = url.origin + url.pathname;
-    e.respondWith(
-      // cache: 'no-cache' => luôn hỏi máy chủ có bản mới chưa (không đổi thì máy chủ trả rất nhanh)
-      timeout(4000, fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }))).then(res => {
-        if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(key, copy)); }
-        return res;
-      }).catch(() => {
-        // chỉ lấy trong bộ nhớ của CHÍNH app này (không lấy nhầm đệm của app / thư mục khác cùng địa chỉ);
-        // trang khác (vd. demo.html) chưa lưu thì KHÔNG mở thay bằng app thật
-        const sc = SCOPE || new URL('./', self.location.href).href, isApp = url.pathname === new URL(sc).pathname || /\/index\.html$/.test(url.pathname);
-        return caches.open(CACHE).then(c => c.match(key).then(r => r || (isApp ? c.match(new URL('./index.html', sc).href) : null)).then(r => r || (isApp ? c.match(sc) : null)));
-      })
-        .then(r => r || new Response('<meta charset="utf-8"><p style="font:16px sans-serif;padding:24px">Không có mạng và chưa có bản lưu trên máy. Hãy mở app 1 lần khi có mạng.</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
-    );
+    // chỉ lấy trong bộ nhớ của CHÍNH app này (không lấy nhầm đệm của app / thư mục khác cùng địa chỉ);
+    // trang khác (vd. demo.html) chưa lưu thì KHÔNG mở thay bằng app thật
+    const sc = SCOPE || new URL('./', self.location.href).href, isApp = url.pathname === new URL(sc).pathname || /\/index\.html$/.test(url.pathname);
+    const saved = caches.open(CACHE).then(c => c.match(key).then(r => r || (isApp ? c.match(new URL('./index.html', sc).href) : null)).then(r => r || (isApp ? c.match(sc) : null))).catch(() => null);
+    // cache: 'no-cache' => luôn hỏi máy chủ có bản mới chưa (không đổi thì máy chủ trả rất nhanh)
+    let put = null;
+    const net = fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' })).then(res => {
+      if (res && res.ok) { const copy = res.clone(); put = caches.open(CACHE).then(c => c.put(key, copy)); }
+      return res;
+    });
+    // trả lời chậm vẫn được lưu lại cho lần mở sau
+    e.waitUntil(net.then(() => put).catch(() => {}));
+    e.respondWith(saved.then(hit => hit ? timeout(1500, net).catch(() => hit) : net)
+      .catch(() => new Response('<meta charset="utf-8"><p style="font:16px sans-serif;padding:24px">Không có mạng và chưa có bản lưu trên máy. Hãy mở app 1 lần khi có mạng.</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } })));
     return;
   }
 
