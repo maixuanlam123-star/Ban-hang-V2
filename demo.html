@@ -1462,7 +1462,7 @@ const DEMO_MODE = false;
 // BẢN TEST: dữ liệu mẫu lưu trên máy, không kết nối Google Sheet
 const TEST_BUILD = true;
 const EGGS_PER_DAY = 300;
-const APP_VERSION = '3.0';
+const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_API)
 const APP_API = 'bh-1.12'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
@@ -4498,7 +4498,7 @@ function App() {
     /* ---------- Tài khoản ---------- */
     /* ---------- Sao lưu / Khôi phục ---------- */
     const handleExportJSON = () => {
-        const backup = { version: APP_VERSION, exportDate: new Date().toISOString(), exportedBy: user.username };
+        const backup = { version: BACKUP_VERSION, exportDate: new Date().toISOString(), exportedBy: user.username };
         COLLECTION_KEYS.forEach(k => { backup[k] = db[k] || []; });
         const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -7241,10 +7241,10 @@ function App() {
                                 h('td', { className: 'p-3 text-center' },
                                     h('button', { onClick: () => handleRelink(u), disabled: busy, className: 'px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-xs disabled:opacity-60' }, 'Gán')));
                         }))),
-            cfgCard('cfgStatus', 'fa-circle-info text-sky-600', 'Trạng Thái', h('span', { className: 'text-[11px] font-semibold text-slate-400 whitespace-nowrap' }, 'v' + APP_VERSION),
+            cfgCard('cfgStatus', 'fa-circle-info text-sky-600', 'Trạng Thái', h('span', { className: 'text-[11px] font-semibold text-slate-400 whitespace-nowrap' }, APP_API),
                 h('div', { className: 'space-y-2 text-sm text-slate-600' },
                     h('p', null, 'Đồng bộ lần cuối: ', h('b', null, lastSync || '-')),
-                    h('p', null, 'Phiên bản: ', h('b', null, APP_VERSION))))
+                    h('p', null, 'Phiên bản: ', h('b', null, APP_API))))
         );
     };
 
