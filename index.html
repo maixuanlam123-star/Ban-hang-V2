@@ -1461,7 +1461,8 @@ function LogoMark({ size = 40 }) {
 const DEMO_MODE = false;
 const TEST_BUILD = false;
 const EGGS_PER_DAY = 300;
-const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_API)
+const APP_BUILD = 'bh-1.12.1'; // số bản hiện trong Cấu Hình — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
 const APP_API = 'bh-1.12'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
@@ -4924,7 +4925,7 @@ function App() {
     // Tình trạng thanh toán của 1 đơn: theo số tiền đã thu gắn với đơn
     const orderStatus = o => {
         const left = o.total - o.paid;
-        if (o.isWalkIn || left <= 0) return { key: 'paid', text: 'ĐÃ THANH TOÁN ĐỦ', color: '#A6731A', bg: '#FDF8EC', cls: 'bg-emerald-100 text-emerald-800' };
+        if (left <= 0) return { key: 'paid', text: 'ĐÃ THANH TOÁN ĐỦ', color: '#A6731A', bg: '#FDF8EC', cls: 'bg-emerald-100 text-emerald-800' };
         if (o.paid > 0) return { key: 'part', text: `ĐÃ TRẢ ${fmt(o.paid)} đ · CÒN ${fmt(left)} đ`, color: '#A6731A', bg: '#FDF8EC', cls: 'bg-amber-100 text-amber-800' };
         if (o.payTerm === 'ondelivery') return { key: 'ondelivery', text: 'THANH TOÁN SAU KHI NHẬN ĐỦ HÀNG', color: '#A6731A', bg: '#FDF8EC', cls: 'bg-amber-100 text-amber-800' };
         return { key: 'none', text: 'CHƯA THANH TOÁN', color: '#B3261E', bg: '#FEF2F1', cls: 'bg-rose-100 text-rose-800' };
@@ -5077,13 +5078,15 @@ function App() {
         const r0 = recs[0], cus = recPartner(L, r0);
         const allPays = key.startsWith('T:') ? [] : (orderIdx.pays.get(key) || []), pays = allPays.filter(isApproved);
         const total = eff.reduce((a, r) => a + num(r.totalPrice), 0);
-        const paid = pays.reduce((a, p) => a + num(p.amount), 0), pendPaid = allPays.filter(p => !isApproved(p)).reduce((a, p) => a + num(p.amount), 0);
+        // Khách lẻ mua tại chỗ: thu đủ tiền ngay lúc bán, không có phiếu thu riêng (khớp walkSales của Sổ Quỹ). Đơn khách lẻ giao NV thì tính theo số NV báo thu.
+        const walkPaid = !cus && !r0.shipperId;
+        const paid = walkPaid ? total : pays.reduce((a, p) => a + num(p.amount), 0), pendPaid = allPays.filter(p => !isApproved(p)).reduce((a, p) => a + num(p.amount), 0);
         const at = recs.reduce((m, r) => (!m || String(r.createdAt || '') < m) ? String(r.createdAt || '') : m, '');
         const prev = 0; // đơn hàng chỉ tính tiền của chính đơn đó, không cộng nợ cũ (nợ cũ xem ở Báo Cáo Công Nợ)
         return {
             key, no: r0.orderNo || r0.ticketNo, date: r0.date, pendPaid, status: statusOf(r0), shipperId: String(r0.shipperId || ''),
             customer: cus ? { name: cus.name, phone: cus.phone || '', address: cus.address || '' } : { name: r0.buyerName || 'Khách lẻ', phone: r0.buyerPhone || '', address: '' },
-            isWalkIn: !cus,
+            isWalkIn: !cus, walkPaid,
             lines: eff.filter(r => num(r.quantity) > 0).map(r => { const c = recCat(L, r); return { name: c ? c.name : (r.itemType || ''), code: c ? c.code : '', qty: num(r.quantity), price: num(r.price), total: num(r.totalPrice) + num(r.discount) }; }),
             total, paid, prev, discount: eff.reduce((a, r) => a + num(r.discount), 0), notes: r0.orderNotes !== undefined ? r0.orderNotes : (r0.notes || ''), recs, pays,
             payTerm: r0.payTerm || (paid >= total ? 'full' : paid > 0 ? 'part' : 'none'),
@@ -5236,7 +5239,7 @@ function App() {
     };
     const drawQrCard = async o => {
         const FAM = await canvasFont();
-        const s = shopInfo(), W = 720, SC = 2, amt = amountToPay(o);
+        const s = shopInfo(), W = 720, SC = 2, amt = o.walkPaid ? o.total : amountToPay(o); // khách lẻ quét mã trả tại quầy: vẫn cần số tiền
         const cv = document.createElement('canvas'); cv.width = W * SC; cv.height = 1060 * SC;
         const g = cv.getContext('2d'); g.scale(SC, SC);
         const F = (w, sz) => `${w} ${sz}px ${FAM}`;
@@ -5711,6 +5714,7 @@ function App() {
                         [[sid, st.name + ' đang giữ'], ['', 'Đã về kho']].map(([v, t]) => h('button', { key: v || 'kho', type: 'button', role: 'radio', 'aria-checked': (b.hold || '') === v, onClick: () => setRetBox({ ...b, hold: v }),
                             className: `py-2 px-1 rounded-lg text-sm font-bold truncate ${(b.hold || '') === v ? 'bg-white shadow text-amber-700 ring-2 ring-amber-400' : 'text-slate-500'}` }, t)))); })(),
                 (() => { const o = buildOrder(b.key); if (!o || !rv) return null; const du = o.paid - (o.total - rv);
+                    if (o.walkPaid) return h('p', { className: 'text-sm text-slate-600' }, 'Đơn giảm ', h('b', { className: 'text-rose-600' }, fmt(rv) + ' đ'), ' · trả lại khách số tiền này, app tự trừ khỏi tiền bán khách lẻ.');
                     return h('p', { className: 'text-sm text-slate-600' }, 'Đơn giảm ', h('b', { className: 'text-rose-600' }, fmt(rv) + ' đ'), ' · khách còn nợ ', h('b', null, fmt(Math.max(0, -du)) + ' đ'),
                         du > 0 ? h('span', { className: 'block text-xs text-amber-700 font-semibold' }, `Khách đã trả dư ${fmt(du)} đ — trả lại tiền thì bấm "Hoàn tiền khách" khi xem đơn hoặc ở Báo Cáo Công Nợ.`) : null); })(),
                 typeof rs === 'string' ? h('p', { className: 'text-xs font-semibold text-rose-600' }, rs) : null,
@@ -5897,7 +5901,7 @@ function App() {
         const all = [...orderIdx.recs.keys()].filter(k => { const r0 = orderIdx.recs.get(k)[0]; return r0 && !k.startsWith('T:') && isApproved(r0) && inRange(r0.date, ordS, ordE); })
             .map(k => ({ k, o: buildOrder(k), sh: shipOf(k) })).filter(x => x.o && x.sh)
             .sort((a, b) => String(b.o.date).localeCompare(String(a.o.date)) || String(b.k).localeCompare(String(a.k)));
-        const grp = { none: x => x.sh.state === 'none' && x.o.total - x.o.paid > 0, assigned: x => x.sh.state === 'assigned' || x.sh.state === 'rejected', reported: x => x.sh.state === 'reported', done: x => x.sh.state === 'done' };
+        const grp = { none: x => x.sh.state === 'none' && (x.o.isWalkIn || x.o.total - x.o.paid > 0), assigned: x => x.sh.state === 'assigned' || x.sh.state === 'rejected', reported: x => x.sh.state === 'reported', done: x => x.sh.state === 'done' };
         const byNv = all.filter(x => !shipNv || x.sh.sid === shipNv);
         const list = byNv.filter(grp[shipTab]);
         const pages = Math.max(1, Math.ceil(list.length / 8)), pg = Math.min(shipPg, pages - 1), page = list.slice(pg * 8, pg * 8 + 8);
@@ -7214,10 +7218,10 @@ function App() {
                                 h('td', { className: 'p-3 text-center' },
                                     h('button', { onClick: () => handleRelink(u), disabled: busy, className: 'px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-xs disabled:opacity-60' }, 'Gán')));
                         }))),
-            cfgCard('cfgStatus', 'fa-circle-info text-sky-600', 'Trạng Thái', h('span', { className: 'text-[11px] font-semibold text-slate-400 whitespace-nowrap' }, APP_API),
+            cfgCard('cfgStatus', 'fa-circle-info text-sky-600', 'Trạng Thái', h('span', { className: 'text-[11px] font-semibold text-slate-400 whitespace-nowrap' }, APP_BUILD),
                 h('div', { className: 'space-y-2 text-sm text-slate-600' },
                     h('p', null, 'Đồng bộ lần cuối: ', h('b', null, lastSync || '-')),
-                    h('p', null, 'Phiên bản: ', h('b', null, APP_API))))
+                    h('p', null, 'Phiên bản: ', h('b', null, APP_BUILD))))
         );
     };
 
