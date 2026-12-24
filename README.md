@@ -1,6 +1,6 @@
 # Bán Hàng – ECOTECH FARM
 
-App bán hàng + kho trứng, dữ liệu lưu trên Google Sheet (máy chủ Code.gs bh-1.11).
+App bán hàng + kho trứng, dữ liệu lưu trên Google Sheet (máy chủ Code.gs bh-1.12).
 
 | File | Dùng để |
 |---|---|

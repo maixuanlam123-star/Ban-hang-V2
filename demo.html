@@ -1463,7 +1463,7 @@ const DEMO_MODE = false;
 const TEST_BUILD = true;
 const EGGS_PER_DAY = 300;
 const APP_VERSION = '3.0';
-const APP_API = 'bh-1.11'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
+const APP_API = 'bh-1.12'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
 // Mọi màu của app đi qua biến CSS --color-*. Mỗi bộ màu gồm 4 nhóm, mỗi nhóm sinh thang 50…950 từ 1 màu gốc:
@@ -1708,7 +1708,8 @@ function formatVNNumberInput(val) {
 const VN_NUM = (() => { try { return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 }); } catch (e) { return null; } })();
 const fmt = n => { const v = Number(n) || 0; return VN_NUM ? VN_NUM.format(v) : v.toLocaleString('vi-VN'); };
 // Ngày theo giờ máy (tránh lỗi toISOString trả về ngày hôm trước trước 7h sáng ở VN)
-function todayStr() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); }
+function dayOf(t) { const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); }
+function todayStr() { return dayOf(new Date()); }
 function newId() { return Date.now().toString() + Math.floor(Math.random() * 1000).toString().padStart(3, '0'); }
 function inRange(date, s, e) { if (s && date < s) return false; if (e && date > e) return false; return true; }
 // Quy đổi luôn hiện dưới ô số lượng: nhập theo quả -> ra dây; nhập theo dây -> ra quả
@@ -1718,6 +1719,11 @@ function convText(mode, raw) {
     if (mode === 'day') return `= ${fmt(v * EGGS_PER_DAY)} quả`;
     const d = v / EGGS_PER_DAY;
     return `= ${dayText(v)}${v % EGGS_PER_DAY ? ` (≈ ${d.toLocaleString('vi-VN', { maximumFractionDigits: 2 })} dây)` : ''}`;
+}
+// Đưa số quả của phiếu lên ô nhập khi Sửa: chẵn dây thì theo dây, lẻ thì theo quả (ô nhập chỉ nhận số nguyên: "1.5" dây sẽ bị hiểu thành 15)
+function editQty(r) {
+    const q = num(r.quantity);
+    return r.inputMode === 'day' && q % EGGS_PER_DAY === 0 ? { mode: 'day', qty: q ? String(q / EGGS_PER_DAY) : '' } : { mode: 'qua', qty: q ? String(q) : '' };
 }
 function dayText(q) {
     const sign = q < 0 ? '-' : ''; const a = Math.abs(q);
@@ -1838,7 +1844,12 @@ function countRefs(db, col, id) {
     if (col === 'suppliers' || col === 'customers') (db.payments || []).forEach(p => {
         if ((col === 'suppliers') === (p.type === 'supplier') && idOf(payPartner(L, p)) === sid) n++;
     });
-    if (col === 'staffs') (db.payments || []).forEach(p => { if (String(p.staffId || '') === sid || String(p.debtStaffId || '') === sid) n++; });
+    if (col === 'staffs') (db.payments || []).forEach(p => { if (String(p.staffId || '') === sid || String(p.debtStaffId || '') === sid || String(p.collectorId || '') === sid) n++; });
+    if (col === 'staffs') { // đơn NV giao / bán hàng đang cầm, khoản chi NV ghi, lần NV nộp tiền
+        (db.records || []).forEach(r => { if (idOf(recStaff(L, r)) !== sid && (String(r.shipperId || '') === sid || String(r.holdBy || '') === sid)) n++; });
+        (db.expenses || []).forEach(x => { if (String(x.collectorId || '') === sid) n++; });
+        (db.cashflows || []).forEach(c => { if (String(c.nvId || '') === sid) n++; });
+    }
     if (col === 'staffs') (db.users || []).forEach(u => { if (String(u.staffId || '') === sid) n++; });
     if (col === 'warehouses') {
         (db.records || []).forEach(r => { if (KHO_TYPES.includes(r.type) || r.type === 'giaokhach') { if (whOf(r) === sid || String(r.toWarehouseId || '') === sid) n++; } });
@@ -1847,10 +1858,14 @@ function countRefs(db, col, id) {
     return n;
 }
 
+const inUseMsg = (col, n) => `Đang được dùng trong ${n} phiếu/thanh toán/tài khoản nên không thể xóa. ` + (col === 'staffs' ? 'Nhân viên nghỉ thì chuyển sang "Nghỉ việc" (bấm Sửa).' : 'Hãy đổi tên thay vì xóa.');
+
 /* ---------- SỔ CÁI: tồn kho, hàng & tiền nhân viên đang giữ ----------
    live=false: chỉ phiếu đã duyệt (báo cáo, lúc duyệt).
    live=true : cả phiếu chờ duyệt (lúc nhập phiếu mới, để không xuất quá số đang có). */
-const countIn = (r, live) => live ? isLive(r) : isApproved(r);
+// Đơn NV bán hàng đang cầm, còn chờ duyệt: hàng này đã rời kho từ lúc xuất cho NV => chưa trừ kho (lúc duyệt mới ghi "trả về kho" + "bán")
+const heldPending = r => r.type === 'xuat' && !!r.fromHold && !isApproved(r);
+const countIn = (r, live) => live ? isLive(r) && !heldPending(r) : isApproved(r);
 // Tồn kho của 1 loại trứng; wh = mã kho (bỏ trống = cộng mọi kho)
 function stockKho(records, L, catId, excludeId, live, wh) {
     return (records || []).reduce((a, r) => {
@@ -1874,12 +1889,13 @@ function stockStaff(records, L, staffId, catId, excludeId, live, wh) {
 /* ---------- PHƯƠNG THỨC THANH TOÁN ----------
    bankAmount = phần CHUYỂN KHOẢN (vào thẳng tài khoản công ty); phần còn lại là TIỀN MẶT.
    NV giao hàng chỉ giữ phần tiền mặt; phần khách chuyển khoản NV không phải nộp lại. */
-const bankPart = (x, total) => Math.max(0, Math.min(num(x && x.bankAmount), num(total)));
+// Phiếu hoàn tiền khách (kind 'hoan') có số tiền ÂM: phần chuyển khoản cũng âm
+const bankPart = (x, total) => { const b = num(x && x.bankAmount), t = num(total); return t < 0 ? Math.min(0, Math.max(b, t)) : Math.max(0, Math.min(b, t)); };
 const cashPart = (x, total) => num(total) - bankPart(x, total);
 const pmFrom = (x, total) => { const b = bankPart(x, total); return { pmMode: b <= 0 ? 'cash' : b >= num(total) ? 'bank' : 'mix', pmBank: b > 0 && b < num(total) ? String(b) : '' }; };
 const pmBankOf = (f, total) => f.pmMode === 'bank' ? num(total) : f.pmMode === 'mix' ? Math.max(0, Math.min(parseVNNumber(f.pmBank), num(total))) : 0;
 const pmTag = (total, bankAmt) => {
-    const t = num(total), b = Math.max(0, Math.min(num(bankAmt), t));
+    const t = Math.abs(num(total)), b = Math.min(num(total) < 0 ? Math.max(0, -num(bankAmt)) : Math.max(0, num(bankAmt)), t);
     if (!t) return null;
     const cls = 'inline-block px-1.5 py-0.5 rounded text-[11px] font-bold whitespace-nowrap';
     return b <= 0 ? h('span', { className: cls + ' bg-emerald-50 text-emerald-700' }, h('i', { className: 'fas fa-money-bill-wave mr-1' }), 'Tiền mặt')
@@ -1978,6 +1994,7 @@ function runFifo(groups, split) {
         g.charges.sort(byDateAt); g.credits.sort(byDateAt);
         g.credits.forEach(cr => {
             const out = split[cr.id] = {};
+            if (cr.amt < 0) { addTo(out, cr.wh || (g.charges.length ? g.charges[g.charges.length - 1].wh : DEFAULT_WH), cr.amt); return; } // hoàn tiền khách
             let rest = cr.amt;
             // Phiếu ghi rõ kho: trừ vào nợ của kho đó trước (khoản cũ nhất trước)
             if (cr.wh) { if (cr.grp) rest = fifoTake(g.charges.filter(c => c.wh === cr.wh && c.grp === cr.grp), rest, out); if (rest > 0) rest = fifoTake(g.charges.filter(c => c.wh === cr.wh), rest, out); }
@@ -2086,7 +2103,7 @@ function timelineError(records, L, newRec, oldRec, live) {
 function runningStock(records, L) {
     const after = {}, bal = {};
     const add = (cid, wh, d) => { const k = cid + '|' + wh; bal[k] = (bal[k] || 0) + d; return bal[k]; };
-    [...(records || [])].filter(isLive)
+    [...(records || [])].filter(r => countIn(r, true))
         .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.createdAt || a.id).localeCompare(String(b.createdAt || b.id)))
         .forEach(r => {
             const cid = idOf(recCat(L, r)); if (!cid || !isKhoRec(r)) return;
@@ -2142,6 +2159,30 @@ function retSlipPrep(rec, records) {
     rec.discount = Math.max(0, rec.quantity * rec.price - credit);
     return null;
 }
+// Dòng bán khách lẻ (không theo dõi công nợ): coi như thu đủ tiền ngay lúc bán
+const isWalkSale = (L, r) => r.type === 'xuat' && !r.partnerId && IGNORE_TEXT.includes(r.partner || '') && !recPartner(L, r);
+/* ---------- HOÀN TIỀN KHÁCH (thanh toán kind 'hoan', số tiền âm) ----------
+   Chỉ hoàn tối đa phần khách đã trả dư: theo đơn (nếu ghi số đơn) hoặc theo tổng công nợ của khách. */
+function orderSurplus(records, payments, no, exceptPayId) {
+    const rs = (records || []).filter(r => isApproved(r) && r.type === 'xuat' && String(r.orderNo || '') === String(no)); if (!rs.length) return 0;
+    const ids = new Set(rs.map(r => String(r.id)));
+    const tot = rs.reduce((a, r) => a + num(r.totalPrice), 0) - (records || []).filter(r => r.type === 'trahang' && isApproved(r) && ids.has(String(r.retLineId || ''))).reduce((a, r) => a + num(r.totalPrice), 0);
+    return (payments || []).filter(p => isApproved(p) && p.type === 'customer' && String(p.orderNo || '') === String(no) && String(p.id) !== String(exceptPayId)).reduce((a, p) => a + num(p.amount), 0) - tot;
+}
+function customerSurplus(records, payments, L, cid, exceptPayId) {
+    let t = 0;
+    (records || []).forEach(r => { if (!isApproved(r) || partnerKind(r) !== 'customer' || idOf(recPartner(L, r)) !== String(cid)) return;
+        t += r.type === 'trahang' ? num(r.totalPrice) : (r.type === 'giaokhach' ? num(r.paidAmount) : 0) - num(r.totalPrice); });
+    (payments || []).forEach(p => { if (isApproved(p) && p.type === 'customer' && String(p.id) !== String(exceptPayId) && idOf(payPartner(L, p)) === String(cid)) t += num(p.amount); });
+    return t;
+}
+function refundError(records, payments, L, rec) {
+    if (rec.type !== 'customer' || rec.staffId || rec.collectorId) return 'Phiếu hoàn tiền chỉ dùng cho khách hàng';
+    const c = payPartner(L, rec); if (!c) return 'Khách hàng không tồn tại';
+    if (rec.orderNo && !(records || []).some(r => r.type === 'xuat' && String(r.orderNo || '') === String(rec.orderNo) && idOf(recPartner(L, r)) === idOf(c))) return `Đơn ${rec.orderNo} không phải của khách ${c.name}`;
+    const over = rec.orderNo ? orderSurplus(records, payments, rec.orderNo, rec.id) : customerSurplus(records, payments, L, c.id, rec.id);
+    return -num(rec.amount) > over ? `Chỉ hoàn được tối đa ${fmt(Math.max(0, over))} đ (số ${c.name} đã trả dư${rec.orderNo ? ' của đơn ' + rec.orderNo : ''})` : null;
+}
 // Chuẩn hóa + kiểm tra 1 phiếu kho (dùng ở chế độ thử nghiệm; Code.gs có bản tương đương)
 function prepareRecordLocal(rec, records, L, payments) {
     const T = REC_TYPES[rec.type]; if (!T) return 'Loại phiếu không hợp lệ';
@@ -2172,6 +2213,7 @@ function prepareRecordLocal(rec, records, L, payments) {
     } else rec.orderId = '';
     if (rec.type === 'giaokhach') { if (rec.paidAmount > rec.totalPrice) return 'Tiền thu không được lớn hơn thành tiền'; }
     else if (rec.type !== 'nopve') rec.paidAmount = 0;
+    if (rec.type === 'xuat') rec.bankAmount = isWalkSale(L, rec) ? Math.max(0, Math.min(num(rec.bankAmount), rec.totalPrice)) : 0; // khách lẻ trả chuyển khoản
     const cat = recCat(L, rec);
     if (rec.quantity > 0 && !cat) return 'Loại trứng không tồn tại trong danh mục';
     if (!cat) { rec.categoryId = ''; rec.itemType = ''; }
@@ -2271,6 +2313,7 @@ const lockMsg = d => `Sổ đã khóa đến hết ngày ${fmtDayVN2(d)} — kh�
 // Máy chủ đủ mới để ghi sổ an toàn (ghi nguyên nhóm, kiểm tra tồn kho / sửa trùng, chạy thử nhập hàng loạt): bh-1.9 trở lên
 const srvVerOk = v => { const m = /^bh-(\d+)\.(\d+)/.exec(String(v || '')); return !!m && (+m[1] > 1 || +m[2] >= 9); };
 const srvHasSlip = v => { const m = /^bh-(\d+)\.(\d+)/.exec(String(v || '')); return !!m && (+m[1] > 1 || +m[2] >= 10); }; // phiếu trả hàng riêng: máy chủ bh-1.10 trở lên
+const srvHasRefund = v => { const m = /^bh-(\d+)\.(\d+)/.exec(String(v || '')); return !!m && (+m[1] > 1 || +m[2] >= 12); }; // hoàn tiền khách: máy chủ bh-1.12 trở lên
 const isLocked = (lockDate, d) => !!lockDate && !!d && String(d) <= String(lockDate);
 const MONEY_COLS = ['payments', 'expenses', 'cashflows'];
 // Hàng khách trả lại NV đang cầm (chưa nộp về kho), theo loại + kho — khớp thẻ công nợ NV (nvLedger)
@@ -2334,9 +2377,10 @@ function checkMoney(col, rec) {
     const giao = col === 'payments' && rec.kind === 'giao';
     const a = toInt(rec.amount); if (a === null) return 'Số tiền phải là số nguyên (đồng)';
     rec.amount = giao ? Math.max(0, a) : a;
-    if (!giao && rec.amount <= 0) return 'Số tiền phải lớn hơn 0';
+    const hoan = col === 'payments' && rec.kind === 'hoan'; // hoàn tiền khách: số âm
+    if (hoan ? rec.amount >= 0 : (!giao && rec.amount <= 0)) return hoan ? 'Số tiền hoàn không hợp lệ' : 'Số tiền phải lớn hơn 0';
     const b = toInt(rec.bankAmount); if (b === null) return 'Phần chuyển khoản phải là số nguyên (đồng)';
-    if (b < 0 || b > rec.amount) return `Phần chuyển khoản (${fmt(b)} đ) phải từ 0 đến số tiền (${fmt(rec.amount)} đ)`;
+    if (hoan ? (b > 0 || b < rec.amount) : (b < 0 || b > rec.amount)) return `Phần chuyển khoản (${fmt(b)} đ) phải từ 0 đến số tiền (${fmt(rec.amount)} đ)`;
     rec.bankAmount = b;
     return null;
 }
@@ -2387,6 +2431,7 @@ function validateSave(db, col, rec, existing, user, opt) {
     }
     if (MONEY_COLS.includes(col)) { const e = checkMoney(col, rec); if (e) return e; }
     if (col === 'payments') {
+        if (rec.kind === 'hoan') { if (nv) return 'Nhân viên không được ghi hoàn tiền'; const e = refundError(db.records, db.payments, L, rec); if (e) return e; rec.debtStaffId = 'none'; linkPayment(rec, L); return null; }
         if (nv) {
             if (rec.type !== 'customer') return 'Nhân viên chỉ được ghi tiền thu của khách';
             if (!rec.orderNo || !staffOrderSet(db.records, user).has(String(rec.orderNo))) return 'Nhân viên chỉ được ghi tiền thu của đơn được giao hoặc đơn mình tạo';
@@ -2437,7 +2482,7 @@ function validateRemove(db, col, target, user, opt) {
     if (col === 'records' && target.type === 'xuat' && slipQtyOf(db.records, target.id)) return `Đơn ${target.orderNo || target.ticketNo || ''} đã có phiếu trả hàng — hãy xóa phiếu trả hàng trước.`;
     if (col === 'records') return timelineError(db.records, L, null, target, true) || debtGuardError(db.records, db.payments, L, null, target)
         || cashGuardError(L, db.records, db.payments, replaceIn(db.records, target, null), db.payments, [idOf(recStaff(L, target))], 'xóa');
-    if (MASTER_TEXT[col]) { const n = countRefs(db, col, target.id); if (n) return `Đang được dùng trong ${n} phiếu/thanh toán/tài khoản nên không thể xóa. Hãy đổi tên thay vì xóa.`; }
+    if (MASTER_TEXT[col]) { const n = countRefs(db, col, target.id); if (n) return inUseMsg(col, n); }
     return null;
 }
 // Sửa trùng: phiếu đã bị máy khác sửa sau lần tải gần nhất (base = updatedAt app đang có)
@@ -2467,8 +2512,9 @@ function bulkCheck(data, cur, lockDate) {
             }
             if (MONEY_COLS.includes(c)) {
                 const a = toInt(it.amount), b = toInt(it.bankAmount);
-                if (a === null || a < 0) errors.push(`${at}: số tiền phải là số nguyên không âm`);
-                else if (b === null || b < 0 || b > a) errors.push(`${at}: phần chuyển khoản phải từ 0 đến số tiền`);
+                const hoan = c === 'payments' && it.kind === 'hoan';
+                if (a === null || (hoan ? a >= 0 : a < 0)) errors.push(`${at}: số tiền phải là số nguyên không âm`);
+                else if (b === null || (hoan ? (b > 0 || b < a) : (b < 0 || b > a))) errors.push(`${at}: phần chuyển khoản phải từ 0 đến số tiền`);
             }
             if ((STATUS_COLS.includes(c) || c === 'cashflows') && isLocked(lockDate, it.date)) locked++;
         });
@@ -3004,7 +3050,9 @@ function LoginScreen({ apiUrl, onSaveApiUrl, onLoggedIn }) {
         try {
             if (!password) { setError('Vui lòng nhập mật khẩu'); setBusy(false); return; }
             const uname = username.trim().toLowerCase();
-            const res = apiUrl ? await remoteCall(apiUrl, 'login', { username: uname, password }) : await localApi('login', { username: uname || 'admin', password });
+            const devK = 'bh_dev::' + (uname || 'admin'); // dấu "máy quen" máy chủ cấp: người lạ gõ sai mật khẩu nhiều lần không khóa được máy này
+            const res = apiUrl ? await remoteCall(apiUrl, 'login', { username: uname, password, dev: lsGet(devK) || '' }) : await localApi('login', { username: uname || 'admin', password });
+            if (res.dev) lsSet(devK, res.dev);
             if (uname && uname !== 'admin') lsSet('bh_last_user', uname); else lsDel('bh_last_user');
             setBusy(false);
             onLoggedIn({ token: res.token, user: res.user, apiUrl });
@@ -3135,7 +3183,10 @@ const MASTER_DEFS = {
 
 // Ghi nhớ màn hình đang làm (điện thoại hay tắt app chạy nền => mở lại vẫn về đúng chỗ, giữ phần đang nhập dở)
 const UI_KEY = 'bh_ui';
-const UI0 = (() => { try { const u = JSON.parse(lsGet(UI_KEY) || 'null'); return u && Date.now() - (u.t || 0) < 12 * 3600 * 1000 ? u : {}; } catch (e) { return {}; } })();
+const UI0 = (() => { try { const u = JSON.parse(lsGet(UI_KEY) || 'null'); if (!u || Date.now() - (u.t || 0) >= 12 * 3600 * 1000) return {};
+    // Mở lại app sang ngày khác: phiếu MỚI đang nhập dở mang ngày "hôm nay" cũ => đổi sang hôm nay (phiếu đang sửa / ngày tự chọn khác thì giữ)
+    const d0 = u.day || dayOf(new Date(u.t || 0)), d1 = todayStr(), roll = f => f && f.date === d0 && !f.id && !f.editKey ? { ...f, date: d1 } : f;
+    return d0 === d1 ? u : { ...u, od: roll(u.od), formData: roll(u.formData) }; } catch (e) { return {}; } })();
 function App() {
     const [apiUrl, setApiUrl] = useState(() => { if (DEMO_MODE) return ''; const v = lsGet('bh_api_url'); return v !== null ? v : DEFAULT_API_URL; });
     const [session, setSession] = useState(() => {
@@ -3828,14 +3879,15 @@ function App() {
     // Số tiền phải trả / đã trả của 1 đối tác (mọi thời gian, mọi kho), bỏ qua các phiếu / khoản sắp xóa
     const partnerBal = (kind, pid, dropR, dropP) => { const dR = new Set((dropR || []).map(String)), dP = new Set((dropP || []).map(String)); let t = 0, pd = 0;
         okRecords.forEach(r => { if (dR.has(String(r.id)) || idOf(recPartner(L, r)) !== String(pid)) return;
-            if (kind === 'supplier' ? r.type === 'nhap' : partnerKind(r) === 'customer') { t += num(r.totalPrice); if (r.type === 'giaokhach') pd += num(r.paidAmount); } });
+            if (kind === 'customer' && r.type === 'trahang') t -= num(r.totalPrice); // khách trả hàng: bớt tiền mua
+            else if (kind === 'supplier' ? r.type === 'nhap' : partnerKind(r) === 'customer') { t += num(r.totalPrice); if (r.type === 'giaokhach') pd += num(r.paidAmount); } });
         okPayments.forEach(x => { if (x.type === kind && !dP.has(String(x.id)) && idOf(payPartner(L, x)) === String(pid)) pd += num(x.amount); });
         return { t, p: pd, over: pd - t }; };
     // Sau khi xóa phiếu: nếu đối tác thành "trả dư / thu dư" do còn khoản trả CHUNG (không gắn phiếu / đơn) → hỏi để xóa hoặc giảm các khoản đó cho khớp
     const trimOverpay = async (kind, pid, dropR, dropP, askFirst = true) => {
         let ex = partnerBal(kind, pid, dropR, dropP).over; if (ex <= 0) return false;
         const dP = new Set((dropP || []).map(String));
-        const cands = okPayments.filter(x => x.type === kind && !dP.has(String(x.id)) && !x.staffId && idOf(payPartner(L, x)) === String(pid) && !(kind === 'supplier' ? x.nhapId : x.orderNo))
+        const cands = okPayments.filter(x => x.type === kind && !dP.has(String(x.id)) && !x.staffId && num(x.amount) > 0 && idOf(payPartner(L, x)) === String(pid) && !(kind === 'supplier' ? x.nhapId : x.orderNo))
             .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.createdAt || b.id).localeCompare(String(a.createdAt || a.id)));
         if (!cands.length) return false;
         const plan = []; for (const c of cands) { if (ex <= 0) break; const amt = num(c.amount), take = Math.min(ex, amt); ex -= take; plan.push({ c, left: amt - take, take }); }
@@ -3856,8 +3908,8 @@ function App() {
         if (r.type === 'xuat' && key && orderIdx.recs.has(key)) {
             const rs = orderRecsOf(key);
             if (rs.length <= 1) return deleteOrder(key);
-            const ps = (orderIdx.pays.get(key) || []).slice().sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.createdAt || b.id).localeCompare(String(a.createdAt || a.id)));
-            const newTotal = rs.filter(x => x.id !== r.id).reduce((a, x) => a + num(x.totalPrice), 0), paid = ps.reduce((a, x) => a + num(x.amount), 0);
+            const ps = (orderIdx.pays.get(key) || []).filter(x => num(x.amount) > 0).sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.createdAt || b.id).localeCompare(String(a.createdAt || a.id)));
+            const newTotal = rs.filter(x => x.id !== r.id).reduce((a, x) => a + num(x.totalPrice), 0), paid = (orderIdx.pays.get(key) || []).reduce((a, x) => a + num(x.amount), 0);
             const over = Math.max(0, paid - newTotal);
             if (!(await askConfirm(`Xóa dòng ${r.ticketNo} (${catNameOf(r)}) khỏi đơn ${key}?${over ? ` Đơn đã thu ${fmt(paid)} đ, nhiều hơn tổng mới ${fmt(newTotal)} đ → khoản thu của đơn sẽ giảm ${fmt(over)} đ.` : ''}`, 'Xóa'))) return;
             if (!(await runGroup(async () => { if (!(await removeItem('records', r.id, null, true))) return false;
@@ -3991,13 +4043,19 @@ function App() {
             if (type === 'nhap') {
                 // Số đã trả thay đổi => thay các khoản trả cũ của phiếu bằng 1 khoản mới đúng số tiền
                 const ps = oldT ? nhapPaysOf(oldT) : [], had = ps.reduce((a, p) => a + num(p.amount), 0);
-                const supChanged = ps.some(p => String(p.partnerId) !== String(idOf(partner)));
-                if (paidNow !== had || supChanged) {
-                    for (const p of ps) if (!(await removeItem('payments', p.id, null, true))) return false;
-                    const own = paidNow;
-                    if (own > 0 && partner && !(await saveItem('payments', { date: saved.date, partnerId: String(partner.id), partnerName: partner.name, type: 'supplier', amount: own,
-                        nhapId: String(saved.id), notes: `Trả tiền phiếu nhập ${saved.ticketNo}`, staffId: '', debtStaffId: '', warehouseId: saved.warehouseId || '' }))) return false;
+                const sup = partner ? { partnerId: String(partner.id), partnerName: partner.name } : {};
+                // Số đã trả đổi: chỉnh ngay trên các khoản trả cũ (giữ ngày trả, tiền mặt / chuyển khoản, ghi chú), không xóa đi ghi lại
+                const next = ps.map(p => ({ p, amt: num(p.amount) })); let extra = 0; // ps: mới nhất trước
+                if (paidNow < had) { let ex = had - paidNow; for (const x of next) { const t = Math.min(ex, x.amt); x.amt -= t; ex -= t; } }
+                else if (paidNow > had) { if (next.length && had >= num(oldT.totalPrice)) next[0].amt += paidNow - had; else extra = paidNow - had; } // trước đã trả đủ, nay sửa giá => sửa số tiền; trước còn nợ => ghi thêm 1 khoản
+                for (const { p, amt } of next) {
+                    if (amt <= 0) { if (!(await removeItem('payments', p.id, null, true))) return false; continue; }
+                    const was = num(p.amount), b0 = bankPart(p, was);
+                    if (amt !== was || (partner && String(p.partnerId) !== String(partner.id)))
+                        if (!(await saveItem('payments', { ...p, ...sup, amount: amt, bankAmount: b0 >= was ? amt : Math.min(b0, amt) }))) return false;
                 }
+                if (extra > 0 && partner && !(await saveItem('payments', { date: oldT ? todayStr() : saved.date, ...sup, type: 'supplier', amount: extra,
+                    nhapId: String(saved.id), notes: `Trả tiền phiếu nhập ${saved.ticketNo}`, staffId: '', debtStaffId: '', warehouseId: saved.warehouseId || '' }))) return false;
             }
             return true;
         }))) return;
@@ -4018,8 +4076,7 @@ function App() {
         if (r.type === 'xuatnv') { handleEditGh(r, false); return; }
         if (STAFF_TYPES.includes(r.type)) { handleEditGh(r, false); return; }
         if (r.type === 'chuyenkho') { handleEditCk(r); return; }
-        setInputMode(r.inputMode || 'qua');
-        setInputQty(String(r.inputQty || r.quantity || ''));
+        { const eq = editQty(r); setInputMode(eq.mode); setInputQty(eq.qty); }
         const lpAmt = r.type === 'nhap' ? nhapPaidOf(r) : 0;
         const payTerm = r.type !== 'nhap' ? 'later' : lpAmt <= 0 ? 'later' : lpAmt >= num(r.totalPrice) ? 'paid' : 'part';
         setFormData({ payTerm, paidAmt: payTerm === 'part' ? String(lpAmt) : '', id: r.id, ticketNo: r.ticketNo, date: r.date, warehouseId: whOf(r), categoryId: idOf(recCat(L, r)), partnerId: idOf(recPartner(L, r)), staffId: idOf(recStaff(L, r)), price: String(r.price || ''), notes: r.notes || '' });
@@ -4142,7 +4199,7 @@ function App() {
         if (isPayment) {
             setGhForm({ ...blankGh('thuno', String(x.staffId || '')), id: x.id, date: x.date, customerId: idOf(payPartner(L, x)), paid: String(x.amount || ''), notes: x.notes || '', debtStaffId: x.debtStaffId || '', ...pmFrom(x, x.amount) });
         } else {
-            const inDay = x.inputMode === 'day';
+            const eq = editQty(x);
             const paidMode = num(x.paidAmount) >= num(x.totalPrice) ? 'full' : num(x.paidAmount) === 0 ? 'none' : 'part';
             // NV sửa phiếu nộp tiền / trả hàng: mở hộp thoại ngay tại trang (tab Tạo phiếu chỉ còn Giao cho khách)
             const asPop = user && user.role === 'giaohang' && x.type === 'nopve';
@@ -4150,7 +4207,7 @@ function App() {
             setGhForm({
                 ...blankGh(x.type, idOf(recStaff(L, x))), id: x.id, ticketNo: x.ticketNo, date: x.date,
                 categoryId: idOf(recCat(L, x)), customerId: idOf(recPartner(L, x)),
-                qtyMode: inDay ? 'day' : 'qua', qty: String(inDay ? (x.inputQty || '') : (x.quantity || '')),
+                qtyMode: eq.mode, qty: eq.qty,
                 price: String(x.price || ''), payMode: x.type === 'giaokhach' ? paidMode : 'full',
                 paid: String(x.paidAmount || ''), notes: x.notes || '', ...pmFrom(x, x.paidAmount), orderId: x.orderId ? String(x.orderId) : '',
                 ...(x.type === 'nopve' ? { customerId: x.orderCustomerId ? String(x.orderCustomerId) : '', popMode: num(x.quantity) && num(x.paidAmount) ? '' : num(x.quantity) ? 'tra' : 'nop' } : {}),
@@ -4169,9 +4226,9 @@ function App() {
         return { ...blankCk(), date: (keep && keep.date) || todayStr(), from, to, categoryId: (keep && keep.categoryId) || idOf(categories[0]), qtyMode: (keep && keep.qtyMode) || 'day' };
     };
     const handleEditCk = r => {
-        const inDay = r.inputMode === 'day';
+        const eq = editQty(r);
         setCkForm({ ...blankCk(), id: r.id, ticketNo: r.ticketNo, date: r.date, from: whOf(r), to: String(r.toWarehouseId || ''), categoryId: idOf(recCat(L, r)),
-            qtyMode: inDay ? 'day' : 'qua', qty: String(inDay ? (r.inputQty || '') : (r.quantity || '')), notes: r.notes || '' });
+            qtyMode: eq.mode, qty: eq.qty, notes: r.notes || '' });
         setActiveTab('chuyenkho');
     };
 
@@ -4423,7 +4480,7 @@ function App() {
     };
     const handleDeleteMaster = (col, item) => {
         const n = countRefs(db, col, item.id);
-        if (n) { showToast(`"${item.name}" đang được dùng trong ${n} phiếu/thanh toán nên không thể xóa. Hãy đổi tên thay vì xóa.`, 'error'); return; }
+        if (n) { showToast(`"${item.name}": ` + inUseMsg(col, n), 'error'); return; }
         removeItem(col, item.id, `Xóa "${item.name}"?`);
     };
     const handleRelink = async u => {
@@ -4645,6 +4702,19 @@ function App() {
     const laiTienGui = RW != null ? 0 : cashflows.filter(cf => inRange(cf.date, revStartDate, revEndDate) && cf.flowType === 'in' && cf.kind !== 'nvnop' && cf.inType !== 'von').reduce((a, cf) => a + num(cf.amount), 0);
     const loiNhuan = (doanhThuXuat + laiTienGui) - (giaVon.cost + chiPhiKhac);
 
+    // Khách lẻ trả tiền ngay lúc bán (không có phiếu thu riêng) => tính thẳng từ đơn: tiền vào quỹ ngày bán; trả hàng bằng phiếu riêng => tiền ra quỹ ngày trả.
+    // Đơn giao cho NV: tiền tính theo phiếu báo giao của NV. NV bán hàng đang cầm: tiền mặt NV giữ (công nợ NV), chuyển khoản vào quỹ.
+    const walkSales = useMemo(() => {
+        const out = [], m = new Map();
+        okRecords.forEach(r => { if (isWalkSale(L, r)) { const k = r.orderNo ? String(r.orderNo) : 'T:' + r.id; (m.get(k) || m.set(k, []).get(k)).push(r); }
+            else if (r.type === 'trahang' && !r.partnerId && !recPartner(L, r)) out.push({ id: 'wr' + r.id, x: r, no: String(r.retOrder || ''), date: r.date, at: r.createdAt || '', amount: -num(r.totalPrice), bank: 0, holdBy: '' }); });
+        const paid = {}; if (m.size) okPayments.forEach(p => { if (p.type === 'customer' && p.orderNo && m.has(String(p.orderNo))) paid[p.orderNo] = (paid[p.orderNo] || 0) + num(p.amount); });
+        m.forEach((rs, k) => { const r0 = rs[0]; if (r0.shipperId) return;
+            const amt = rs.reduce((a, r) => a + num(r.totalPrice), 0) - (paid[k] || 0); if (amt <= 0) return;
+            out.push({ id: 'w' + k, x: r0, no: r0.orderNo ? k : '', date: r0.date, at: r0.createdAt || '', amount: amt, bank: Math.min(amt, rs.reduce((a, r) => a + bankPart(r, r.totalPrice), 0)), holdBy: r0.fromHold ? String(r0.holdBy || '') : '' }); });
+        return out;
+    }, [okRecords, okPayments, L]);
+
     // Sổ quỹ: tiền NV thu chỉ vào quỹ công ty khi NV nộp về. fundOf(s,e): số liệu quỹ trong khoảng ngày (rỗng = không giới hạn)
     const fundOf = (fs, fe) => { const R = d => inRange(d, fs, fe);
         const pay = okPayments.filter(p => R(p.date)), rec = okRecords.filter(r => R(r.date)), cf = cashflows.filter(c => R(c.date)), ex = okExpenses.filter(x => R(x.date) && !nvOfExp(x));
@@ -4653,10 +4723,11 @@ function App() {
         const cusPay = pay.filter(p => p.type === 'customer' && !p.staffId), nop = rec.filter(r => r.type === 'nopve'), cin = cf.filter(c => c.flowType === 'in'), cout = cf.filter(c => c.flowType === 'out'), sup = pay.filter(p => p.type === 'supplier');
         // Khách chuyển khoản thẳng cho công ty khi NV giao / NV thu nợ (NV không cầm tiền này)
         const ckTT = sumBank(rec.filter(r => r.type === 'giaokhach'), r => r.paidAmount) + sumBank(pay.filter(p => p.type === 'customer' && p.staffId), p => p.amount);
-        const thu = sumA(cusPay.filter(p => !p.collectorId), p => p.amount) + sumBank(cusPay.filter(p => p.collectorId), p => p.amount) + sumA(nop, r => r.paidAmount) + sumA(cin, c => c.amount) + ckTT;
+        const thu = sumA(cusPay.filter(p => !p.collectorId), p => p.amount) + sumBank(cusPay.filter(p => p.collectorId), p => p.amount) + sumA(nop, r => r.paidAmount) + sumA(cin, c => c.amount) + ckTT + walkSales.filter(w => R(w.date)).reduce((a, w) => a + (w.holdBy ? w.bank : w.amount), 0);
+        const walk = walkSales.filter(w => R(w.date)), leNH = walk.reduce((a, w) => a + w.bank, 0);
         const chiPhi = sumA(ex, x => x.amount), traNCC = sumA(sup, p => p.amount), chiKhac = sumA(cout, c => c.amount);
         const chi = traNCC + chiPhi + chiKhac;
-        const thuNH = sumBank(cusPay, p => p.amount) + sumBank(nop, r => r.paidAmount) + sumBank(cin, c => c.amount) + ckTT;
+        const thuNH = sumBank(cusPay, p => p.amount) + sumBank(nop, r => r.paidAmount) + sumBank(cin, c => c.amount) + ckTT + leNH;
         const chiNH = sumBank(sup, p => p.amount) + sumBank(ex, x => x.amount) + sumBank(cout, c => c.amount);
         return { thu, chi, chiPhi, traNCC, chiKhac, du: thu - chi, nh: thuNH - chiNH, tm: (thu - chi) - (thuNH - chiNH) }; };
 
@@ -4885,6 +4956,7 @@ function App() {
         if (o.payTerm === 'ondelivery') return { key: 'ondelivery', text: 'THANH TOÁN SAU KHI NHẬN ĐỦ HÀNG', color: '#A6731A', bg: '#FDF8EC', cls: 'bg-amber-100 text-amber-800' };
         return { key: 'none', text: 'CHƯA THANH TOÁN', color: '#B3261E', bg: '#FEF2F1', cls: 'bg-rose-100 text-rose-800' };
     };
+    const dayRef = useRef(todayStr()); // ngày app đang dùng làm "hôm nay"
     const [od, setOd] = useState(() => UI0.od || blankOrder());
     const [orderView, setOrderView] = useState(UI0.orderView || null);   // mã đơn đang xem
     const [orderImg, setOrderImg] = useState('');
@@ -4893,7 +4965,7 @@ function App() {
     const [ordS, setOrdS] = useState(''), [ordE, setOrdE] = useState(''); // lọc thời gian danh sách đơn (mặc định: tất cả)
     const [ordPg, setOrdPg] = useState(0), [odView, setOdView] = useState(UI0.odView || 'tao');
     // Lưu trạng thái màn hình (nhẹ, chỉ vài ô) mỗi khi đổi; rời app thì lưu ngay
-    const uiSnap = () => ({ t: Date.now(), activeTab, infoSubTab, nhView, odView, inputMode, inputQty, formData, od, orderView: orderView || null });
+    const uiSnap = () => ({ t: Date.now(), day: dayRef.current, activeTab, infoSubTab, nhView, odView, inputMode, inputQty, formData, od, orderView: orderView || null });
     const uiRef = useRef(null); uiRef.current = uiSnap;
     useEffect(() => {
         if (!session) return;
@@ -4905,6 +4977,16 @@ function App() {
         document.addEventListener('visibilitychange', save); window.addEventListener('pagehide', save);
         return () => { document.removeEventListener('visibilitychange', save); window.removeEventListener('pagehide', save); };
     }, []); // odView: 'tao' | 'ls'
+    // App mở qua đêm: các phiếu MỚI đang để ngày "hôm nay" cũ tự chuyển sang ngày mới (phiếu đang sửa / ngày người dùng chọn khác thì giữ)
+    const syncDay = () => { const old = dayRef.current, now = todayStr(); if (now === old) return; dayRef.current = now;
+        const roll = f => f && f.date === old && !f.id && !f.editKey ? { ...f, date: now } : f, rollMust = f => f && f.date === old ? { ...f, date: now } : f;
+        [setOd, setFormData, setCashForm, setPayModal, setGhForm, setCkForm, setNvNop].forEach(fn => fn(roll));
+        [setPayOrder, setNhPay, setNvRet, setRefund].forEach(fn => fn(rollMust));
+        if (overviewStartDate === old && overviewEndDate === old) { setOverviewStartDate(now); setOverviewEndDate(now); } };
+    const syncDayRef = useRef(null); syncDayRef.current = syncDay;
+    useEffect(() => { const f = () => { if (document.visibilityState !== 'hidden') syncDayRef.current(); }, iv = setInterval(f, 15000);
+        document.addEventListener('visibilitychange', f); window.addEventListener('focus', f); window.addEventListener('pageshow', f);
+        return () => { clearInterval(iv); document.removeEventListener('visibilitychange', f); window.removeEventListener('focus', f); window.removeEventListener('pageshow', f); }; }, []);
     const setLine = (key, patch) => setOd(prev => ({ ...prev, lines: prev.lines.map(l => l.key === key ? { ...l, ...patch } : l) }));
     const lineQty = l => { const v = parseVNNumber(l.qty); return l.mode === 'day' ? v * EGGS_PER_DAY : v; };
     const lineTotal = l => lineQty(l) * parseVNNumber(l.price);
@@ -5008,6 +5090,7 @@ function App() {
     const retsOfRecs = recs => { const seen = new Set(), out = [];
         recs.forEach(r => { if (!r.retLog) return; try { JSON.parse(r.retLog).forEach(x => { const k = JSON.stringify(x); if (!seen.has(k)) { seen.add(k); out.push(x); } }); } catch (e) { } });
         return out.sort((a, b) => String(a.date).localeCompare(String(b.date))); };
+    const slipRets = slips => slips.map(x => ({ date: x.date, by: whoOf(x), slip: x.ticketNo || '', items: [{ n: catNameOf(x), q: num(x.quantity) }] })); // phiếu trả hàng riêng
     const retQOf = rets => rets.reduce((a, x) => a + (x.items || []).reduce((b, i) => b + num(i.q), 0), 0);
     const retTextOf = rets => { const m = {}; rets.forEach(x => (x.items || []).forEach(i => { m[i.n] = (m[i.n] || 0) + num(i.q); })); return Object.entries(m).map(([n, q]) => `${n} ${dayText(q)}`).join(', '); };
     const retChip = rets => rets && rets.length ? h('span', { title: 'Khách đã trả lại: ' + retTextOf(rets), className: 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap' },
@@ -5032,7 +5115,7 @@ function App() {
             total, paid, prev, discount: eff.reduce((a, r) => a + num(r.discount), 0), notes: r0.orderNotes !== undefined ? r0.orderNotes : (r0.notes || ''), recs, pays,
             payTerm: r0.payTerm || (paid >= total ? 'full' : paid > 0 ? 'part' : 'none'),
             deliveryDate: r0.deliveryDate || '', deliveryAddress: r0.deliveryAddress || '',
-            returns: retsOfRecs(recs).concat(slips.map(x => ({ date: x.date, by: whoOf(x), slip: x.ticketNo || '', items: [{ n: catNameOf(x), q: num(x.quantity) }] })))
+            returns: retsOfRecs(recs).concat(slipRets(slips))
                 .sort((a, b) => String(a.date).localeCompare(String(b.date))),
             slips
         };
@@ -5272,7 +5355,7 @@ function App() {
                     btn('fa-share-nodes', viewMode === 'qr' && canQr(shopInfo()) && !isN ? 'Gửi mã QR' : 'Gửi ảnh', shareOrderImage, 'bg-emerald-600 text-white hover:bg-emerald-700'),
                     btn('fa-download', 'Lưu ảnh', () => saveOrderImage(false), 'bg-white text-slate-800 border border-slate-300 hover:bg-slate-50'),
                     btn('fa-print', 'In / PDF', printOrder, 'bg-slate-800 text-white hover:bg-slate-900')),
-                isN ? nhPayModal() : null,
+                isN ? nhPayModal() : refundModal(),
                 h('div', { className: 'flex empty:hidden' },
                     isN ? ((!viewOnly && o.total - o.paid > 0) ? btn('fa-hand-holding-dollar', 'Trả tiền nhà cung cấp', () => setNhPay({ id: o.r.id, amount: String(o.total - o.paid), method: 'cash', date: todayStr() }), 'bg-amber-500 text-slate-900 hover:bg-amber-400') : null) :
                     (user.role === 'admin' && o.status === 'pending' && !o.key.startsWith('T:')) ? (() => { const g = reviewGroups().orders.find(x => x.key === o.key); if (!g) return null;
@@ -5281,6 +5364,8 @@ function App() {
                             btn('fa-xmark', 'Từ chối', () => { setOrderView(null); setRejectBox({ items, title: 'đơn ' + g.key, reason: '' }); }, 'bg-rose-50 text-rose-700 hover:bg-rose-100'),
                             btn('fa-check', 'Duyệt đơn', async () => { setOrderView(null); await approveOrder(g); }, 'bg-emerald-600 text-white hover:bg-emerald-700')); })() :
                     (!viewOnly && user.role !== 'giaohang' && !o.isWalkIn && o.total - o.paid > 0 && !o.key.startsWith('T:')) ? btn('fa-hand-holding-dollar', 'Khách trả tiền', () => setPayOrder({ key: o.key, amount: String(o.total - o.paid), method: 'cash', date: todayStr() }), 'bg-amber-500 text-slate-900 hover:bg-amber-400') : null),
+                (!isN && !viewOnly && user.role === 'admin' && !o.isWalkIn && o.paid > o.total && !o.key.startsWith('T:')) ? h('div', { className: 'flex' },
+                    btn('fa-rotate-left', `Hoàn tiền khách (dư ${fmt(o.paid - o.total)} đ)`, () => openRefund(idOf(recPartner(L, o.recs[0])), o.key), 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100')) : null,
                 // Khách trả lại hàng: đơn kỳ còn mở => giảm số trên đơn; đơn kỳ đã khóa sổ => phiếu trả hàng riêng ngày hôm nay
                 (!isN && !viewOnly && user.role === 'admin' && o.status === 'approved' && !o.key.startsWith('T:') && o.lines.length) ? h('div', { className: 'flex' },
                     btn('fa-rotate-left', retBySlip(o.key) ? 'Khách trả hàng (phiếu trả hàng)' : 'Khách trả hàng', () => { setOrderView(null); openRetBox(o.key); }, 'bg-orange-50 text-orange-800 border border-orange-200 hover:bg-orange-100')) : null));
@@ -5302,12 +5387,47 @@ function App() {
         const amt = parseVNNumber(payOrder.amount);
         if (!c) { setPayOrder(null); return; }
         if (amt <= 0) { showToast('Số tiền phải lớn hơn 0', 'error'); return; }
+        if (amt > o.total - o.paid) { showToast(`Đơn ${o.no} chỉ còn ${fmt(Math.max(0, o.total - o.paid))} đ`, 'error'); return; }
         const saved = await saveItem('payments', { date: payOrder.date || todayStr(), type: 'customer', partnerId: String(c.id), partnerName: c.name, amount: amt,
             bankAmount: payOrder.method === 'bank' ? amt : 0, warehouseId: String(defaultWh()), orderNo: o.key, debtStaffId: 'none', notes: `Thu tiền đơn ${o.no}` });
         if (!saved) return;
         showToast(`Đã ghi thu ${fmt(amt)} đ cho đơn ${o.no}`);
         setPayOrder(null);
     };
+    /* ---------- HOÀN TIỀN KHÁCH: khách đã trả dư (vd trả đủ rồi trả lại hàng) → ghi phiếu thu số âm, tiền ra khỏi quỹ, không tính vào chi phí ---------- */
+    const [refund, setRefund] = useState(null); // { cid, key ('' = theo khách), amount, method, date }
+    const refundMax = f => { const o = f.key ? buildOrder(f.key) : null; return Math.max(0, f.key ? (o ? o.paid - o.total : 0) : partnerBal('customer', f.cid).over); };
+    const openRefund = (cid, key) => { const f = { cid: String(cid), key: key || '', method: 'cash', date: todayStr() }; setRefund({ ...f, amount: String(refundMax(f)) }); };
+    const saveRefund = async e => { e.preventDefault(); const f = refund, c = f && L.cus.byId[f.cid]; if (!c) { setRefund(null); return; }
+        const amt = parseVNNumber(f.amount), max = refundMax(f);
+        if (amt <= 0) { showToast('Số tiền phải lớn hơn 0', 'error'); return; }
+        if (amt > max) { showToast(`Chỉ hoàn được tối đa ${fmt(max)} đ (số khách đã trả dư)`, 'error'); return; }
+        if (isRemote && serverVer && !srvHasRefund(serverVer)) { showToast('Máy chủ (Code.gs) chưa cập nhật bản bh-1.12 nên chưa ghi được phiếu hoàn tiền.', 'error'); return; }
+        // Hoàn theo khách: chia về đúng các đơn đang thu dư (để từng đơn hết dư), còn lại ghi chung
+        const parts = []; let left = amt;
+        const keys = f.key ? [f.key] : [...orderIdx.recs.entries()].filter(([k, rs]) => !k.startsWith('T:') && idOf(recPartner(L, rs[0])) === f.cid).map(([k]) => k);
+        for (const k of keys) { if (left <= 0) break; const o = buildOrder(k), t = Math.min(left, Math.max(0, o.paid - o.total)); if (t > 0) { parts.push({ k, t }); left -= t; } }
+        if (left > 0) parts.push({ k: '', t: left });
+        setBusy(true);
+        try { if (!(await runGroup(async () => { for (const x of parts) if (!(await saveItem('payments', { date: f.date || todayStr(), type: 'customer', kind: 'hoan', partnerId: f.cid, partnerName: c.name, amount: -x.t, bankAmount: f.method === 'bank' ? -x.t : 0,
+                warehouseId: String(defaultWh()), orderNo: x.k, debtStaffId: 'none', notes: 'Hoàn tiền khách' + (x.k ? ` — đơn ${x.k}` : '') }))) return false; return true; }))) return;
+            showToast(`Đã hoàn ${fmt(amt)} đ cho ${c.name} — đã trừ quỹ`); setRefund(null);
+        } finally { setBusy(false); } };
+    const refundModal = () => { const f = refund, c = f && L.cus.byId[f.cid]; if (!c) return null; const max = refundMax(f);
+        return h('div', { className: 'fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[55] flex items-center justify-center p-3', onClick: e => { if (e.target === e.currentTarget) setRefund(null); } },
+            h('form', { onSubmit: saveRefund, role: 'dialog', 'aria-label': 'Hoàn tiền khách', className: 'bg-white rounded-2xl shadow-2xl w-full max-w-md p-5 space-y-4' },
+                h('h3', { className: 'text-lg font-bold text-slate-800' }, h('i', { className: 'fas fa-rotate-left mr-2 text-rose-600' }), 'Hoàn tiền khách' + (f.key ? ` · đơn ${f.key}` : '')),
+                h('div', { className: 'p-3 rounded-xl bg-slate-50 text-sm space-y-1' },
+                    h('div', { className: 'flex justify-between' }, h('span', { className: 'text-slate-500' }, 'Khách hàng'), h('b', null, c.name)),
+                    h('div', { className: 'flex justify-between text-rose-700' }, h('span', null, 'Khách đã trả dư'), h('b', null, fmt(max) + ' đ'))),
+                h('div', null, lbl('Ngày hoàn'), h('input', { type: 'date', value: f.date, onChange: e => setRefund({ ...f, date: e.target.value }), className: INP })),
+                h('div', null, lbl('Số tiền trả lại khách'), h('input', { type: 'text', inputMode: 'numeric', 'aria-label': 'Số tiền trả lại khách', value: formatVNNumberInput(f.amount), onChange: e => setRefund({ ...f, amount: e.target.value }), className: INP + ' font-bold text-lg' })),
+                h('div', { className: 'flex rounded-xl border p-1 bg-slate-50' }, [['cash', 'Tiền mặt'], ['bank', 'Chuyển khoản']].map(([v, t]) =>
+                    h('button', { key: v, type: 'button', onClick: () => setRefund({ ...f, method: v }), className: `flex-1 py-2 rounded-lg text-sm font-bold ${f.method === v ? 'bg-white shadow text-emerald-700 ring-2 ring-emerald-300' : 'text-slate-500'}` }, t))),
+                h('p', { className: 'text-xs text-slate-500' }, 'Tiền ra khỏi quỹ, không tính là chi phí. Muốn để khách dùng cho đơn sau thì không cần hoàn: số dư tự trừ vào công nợ.'),
+                h('div', { className: 'flex gap-2' },
+                    h('button', { type: 'button', onClick: () => setRefund(null), className: 'px-5 py-3 rounded-xl bg-slate-100 font-bold text-slate-600' }, 'Hủy'),
+                    h('button', { type: 'submit', disabled: busy, className: 'flex-1 py-3 rounded-xl bg-rose-600 text-white font-bold shadow disabled:opacity-60' }, h('i', { className: 'fas fa-check mr-2' }), 'Ghi hoàn tiền')))); };
     const payOrderModal = () => {
         if (!payOrder) return null;
         const o = buildOrder(payOrder.key);
@@ -5334,6 +5454,14 @@ function App() {
                     h('button', { type: 'submit', disabled: busy, className: 'flex-1 py-3 rounded-xl bg-emerald-600 text-white font-bold shadow disabled:opacity-60' }, h('i', { className: 'fas fa-check mr-2' }), 'Ghi thu tiền'))));
     };
 
+    // Khớp các dòng trên form với phiếu cũ của đơn: đúng phiếu + đúng loại hàng → phiếu khác cùng loại hàng → đúng phiếu (đổi loại hàng) → phiếu còn thừa
+    const matchLines = (lines, oldRecs) => {
+        const left = oldRecs.slice(), match = lines.map(() => null);
+        const pass = ok => lines.forEach((l, i) => { if (match[i]) return; const k = left.findIndex(r => ok(l, r)); if (k >= 0) match[i] = left.splice(k, 1)[0]; });
+        const same = (l, r) => (idOf(recCat(L, r)) || String(r.categoryId || '')) === String(l.categoryId), mine = (l, r) => !!l.rid && String(r.id) === l.rid;
+        pass((l, r) => mine(l, r) && same(l, r)); pass(same); pass(mine);
+        return { match, gone: left };
+    };
     const handleSaveOrder = async e => {
         e.preventDefault();
         let cus = od.partnerId ? L.cus.byId[String(od.partnerId)] : null;
@@ -5391,14 +5519,26 @@ function App() {
                 cus = same || await saveItem('customers', { name: newName, phone: String(od.buyerPhone || '').trim(), address: String(od.buyerAddress || '').trim() });
                 if (!cus) return false;
             }
-            for (let i = 0; i < lines.length; i++) {
+            // Sửa đơn: mỗi dòng khớp đúng phiếu cũ của nó (ưu tiên cùng loại hàng), không khớp theo thứ tự — bỏ dòng đầu thì các dòng sau không bị đổi loại hàng
+            const { match, gone } = matchLines(lines, oldRecs);
+            for (const r of gone) if (!(await removeItem('records', r.id, null, true))) return false; // bớt dòng trước (trả hàng về kho), rồi mới lưu các dòng còn lại
+            // Dòng bị bớt có lịch sử trả hàng => chuyển sang dòng đầu để không mất
+            const lost = gone.length ? { log: gone.flatMap(r => { try { return JSON.parse(r.retLog || '[]'); } catch (e) { return []; } }), ids: gone.flatMap(r => String(r.retIds || '').split(',').filter(Boolean)) } : null;
+            const keepRet = r0 => { if (!lost || (!lost.log.length && !lost.ids.length)) return {}; let l0 = []; try { l0 = JSON.parse((r0 && r0.retLog) || '[]'); } catch (e) { }
+                return { retLog: JSON.stringify(l0.concat(lost.log)), retIds: [...new Set(String((r0 && r0.retIds) || '').split(',').filter(Boolean).concat(lost.ids))].join(',') }; };
+            // Mã dòng: dòng cũ giữ nguyên /1, /2…; dòng mới nối tiếp (không đổi chéo mã giữa các dòng khi lưu)
+            const sfx = match.map(r => { const t = String((r && r.ticketNo) || ''); return t.startsWith(no + '/') ? Number(t.slice(no.length + 1)) || 0 : 0; });
+            sfx.forEach((n, i) => { if (!n || sfx.indexOf(n) !== i) sfx[i] = Math.max(0, ...sfx) + 1; });
+            // Dòng giảm số lượng lưu trước, dòng tăng lưu sau (khỏi báo thiếu hàng oan khi kho vừa hết)
+            const order = lines.map((l, i) => i).sort((a, b) => (lineQty(lines[a]) - num((match[a] || {}).quantity)) - (lineQty(lines[b]) - num((match[b] || {}).quantity)) || a - b);
+            for (const i of (editKey ? order : lines.map((l, k) => k))) {
                 const l = lines[i], cat = L.cat.byId[String(l.categoryId)], q = lineQty(l), price = parseVNNumber(l.price);
-                const saved = await saveItem('records', { ...(oldRecs[i] || {}),
-                    ticketNo: lines.length > 1 ? `${no}/${i + 1}` : no, orderNo: no, ...(uid ? { orderUid: uid } : {}), date, type: 'xuat', typeLabel: REC_TYPES.xuat.label,
+                const saved = await saveItem('records', { ...(match[i] || {}), ...(i === 0 ? keepRet(match[0]) : {}),
+                    ticketNo: lines.length > 1 ? `${no}/${sfx[i]}` : no, orderNo: no, ...(uid ? { orderUid: uid } : {}), date, type: 'xuat', typeLabel: REC_TYPES.xuat.label,
                     warehouseId: String(nvAv && nvAv[String(cat.id)] ? nvAv[String(cat.id)].wh : wh), categoryId: String(cat.id), itemType: catLabelOf(cat), inputMode: l.mode, inputQty: parseVNNumber(l.qty),
                     ...(nvAv ? { fromHold: '1', holdBy: String(user.staffId) } : {}),
                     quantity: q, price, discount: discs[i], orderDiscount: disc, discMode: disc ? (od.discMode || 'vnd') : '', discInput: disc ? String(od.discount) : '',
-                    totalPrice: q * price - discs[i], partnerId: idOf(cus), partner: cus ? cus.name : 'Khách lẻ',
+                    totalPrice: q * price - discs[i], bankAmount: !cus && od.payMethod === 'bank' ? q * price - discs[i] : 0, partnerId: idOf(cus), partner: cus ? cus.name : 'Khách lẻ',
                     buyerName: cus || isWalkName(od.buyerName) ? '' : (od.buyerName || '').trim(), buyerPhone: cus ? '' : (od.buyerPhone || '').trim(),
                     staffId: '', staff: 'N/A', notes: od.notes || '', orderNotes: od.notes || '',
                     payTerm: cus ? od.payMode : 'full', deliveryDate: od.deliveryDate || '', deliveryAddress: (od.deliveryAddress || '').trim(),
@@ -5407,7 +5547,6 @@ function App() {
                 if (!saved) return false;
             }
             if (editKey) {
-                for (const r of oldRecs.slice(lines.length)) if (!(await removeItem('records', r.id, null, true))) return false; // bớt dòng
                 for (const p of oldPays) if (String(p.orderNo) !== no || (cus && String(p.partnerId) !== String(cus.id)))   // đổi số đơn / khách => cập nhật khoản thu
                     if (!(await saveItem('payments', { ...p, orderNo: no, ...(uid ? { orderUid: uid } : {}), ...(cus ? { partnerId: String(cus.id), partnerName: cus.name } : {}) }))) return false;
             }
@@ -5441,8 +5580,8 @@ function App() {
             buyerName: r0.buyerName || '', buyerPhone: r0.buyerPhone || '', deliveryDate: r0.deliveryDate || '', deliveryAddress: r0.deliveryAddress || '',
             notes: r0.orderNotes || r0.notes || '', payMode: term,
             discount: num(r0.orderDiscount) ? String(r0.discMode === 'pct' && r0.discInput ? r0.discInput : r0.orderDiscount) : '', discMode: num(r0.orderDiscount) && r0.discMode === 'pct' && r0.discInput ? 'pct' : 'vnd', paid: term === 'part' ? String(paidSum) : '', showShip: !!r0.deliveryDate,
-            lines: rs.map(r => ({ key: newId(), categoryId: idOf(recCat(L, r)) || String(r.categoryId || ''), mode: r.inputMode === 'day' ? 'day' : 'qua',
-                qty: String(r.inputMode === 'day' && r.inputQty ? r.inputQty : r.quantity), price: String(r.price || '') })) });
+            payMethod: !recPartner(L, r0) && num(r0.bankAmount) > 0 ? 'bank' : 'cash',
+            lines: rs.map((r, i) => ({ key: newId() + i, rid: String(r.id), categoryId: idOf(recCat(L, r)) || String(r.categoryId || ''), ...editQty(r), price: String(r.price || '') })) });
         setOdView('tao'); window.scrollTo({ top: 0, behavior: 'smooth' });
     };
     // Xóa đơn: xóa mọi dòng hàng + các khoản thu gắn với đơn
@@ -5592,7 +5731,7 @@ function App() {
                     h('h3', { className: 'text-lg font-bold text-slate-800' }, h('i', { className: 'fas fa-rotate-left mr-2 text-amber-600' }), 'Trả hàng đơn ' + b.key),
                     h('button', { type: 'button', onClick: () => setRetBox(null), 'aria-label': 'Đóng', className: 'text-slate-400' }, h('i', { className: 'fas fa-xmark text-xl' }))),
                 bySlip ? h('p', { className: 'p-2.5 rounded-xl bg-orange-50 border border-orange-200 text-xs font-semibold text-orange-800' }, h('i', { className: 'fas fa-lock mr-1.5' }),
-                    `Đơn thuộc kỳ đã khóa sổ (đến ${fmtDayVN2(lockDate)}): đơn gốc giữ nguyên, app ghi PHIẾU TRẢ HÀNG ngày hôm nay — hàng về kho, khách bớt nợ, doanh thu giảm ở ngày trả.`) : null,
+                    (lockDate && isLocked(lockDate, (orderRecsOf(b.key)[0] || {}).date) ? `Đơn thuộc kỳ đã khóa sổ (đến ${fmtDayVN2(lockDate)})` : 'Đơn đã có phiếu trả hàng riêng') + `: đơn gốc giữ nguyên, app ghi PHIẾU TRẢ HÀNG ngày hôm nay — hàng về kho, khách bớt nợ, doanh thu giảm ở ngày trả.`) : null,
                 retInputs(b.key, b.map, map => setRetBox({ ...b, map }), 'Số hàng khách trả lại / không nhận', true),
                 (() => { const o = buildOrder(b.key), sid = o && o.shipperId ? String(o.shipperId) : '', st = sid ? L.staff.byId[sid] : null; if (!st) return null;
                     return h('div', null, lbl('Hàng trả lại đang ở đâu?'), h('div', { role: 'radiogroup', 'aria-label': 'Hàng trả lại đang ở đâu', className: 'grid grid-cols-2 gap-1 rounded-xl border p-1 bg-slate-50' },
@@ -5600,17 +5739,19 @@ function App() {
                             className: `py-2 px-1 rounded-lg text-sm font-bold truncate ${(b.hold || '') === v ? 'bg-white shadow text-amber-700 ring-2 ring-amber-400' : 'text-slate-500'}` }, t)))); })(),
                 (() => { const o = buildOrder(b.key); if (!o || !rv) return null; const du = o.paid - (o.total - rv);
                     return h('p', { className: 'text-sm text-slate-600' }, 'Đơn giảm ', h('b', { className: 'text-rose-600' }, fmt(rv) + ' đ'), ' · khách còn nợ ', h('b', null, fmt(Math.max(0, -du)) + ' đ'),
-                        du > 0 ? h('span', { className: 'block text-xs text-amber-700 font-semibold' }, `Khách đã trả dư ${fmt(du)} đ — xử lý ở Báo Cáo Công Nợ.`) : null); })(),
+                        du > 0 ? h('span', { className: 'block text-xs text-amber-700 font-semibold' }, `Khách đã trả dư ${fmt(du)} đ — trả lại tiền thì bấm "Hoàn tiền khách" khi xem đơn hoặc ở Báo Cáo Công Nợ.`) : null); })(),
                 typeof rs === 'string' ? h('p', { className: 'text-xs font-semibold text-rose-600' }, rs) : null,
                 h('button', { type: 'button', disabled: busy, onClick: saveRetBox, className: 'w-full py-3 rounded-xl bg-amber-500 text-slate-900 font-bold disabled:opacity-60' }, h('i', { className: 'fas fa-check mr-2' }), 'Ghi trả hàng'))); };
 
     /* ---------- CÔNG NỢ NHÂN VIÊN: tiền NV đang giữ phải nộp = tiền mặt thu của khách − khoản chi NV ghi − tiền đã nộp ---------- */
     const nvLedger = sid => { sid = String(sid);
-        const thuL = okPayments.filter(p => p.type === 'customer' && String(p.collectorId || '') === sid && num(p.amount) > 0);
+        const thuL = okPayments.filter(p => p.type === 'customer' && String(p.collectorId || '') === sid && num(p.amount) > 0)
+            .concat(walkSales.filter(w => w.holdBy === sid).map(w => ({ id: w.id, date: w.date, createdAt: w.at, orderNo: w.no, partnerName: 'Khách lẻ', amount: w.amount, bankAmount: w.bank }))); // NV bán hàng đang cầm cho khách lẻ
         const thuTM = thuL.reduce((a, p) => a + num(p.amount) - bankPart(p, p.amount), 0), thuCK = thuL.reduce((a, p) => a + bankPart(p, p.amount), 0);
         const chiL = okExpenses.filter(x => nvOfExp(x) === sid), chi = chiL.reduce((a, x) => a + num(x.amount), 0);
         const nopL = cashflows.filter(c => c.kind === 'nvnop' && String(c.nvId || '') === sid), nop = nopL.reduce((a, c) => a + num(c.amount), 0);
-        const pend = payments.filter(p => p.type === 'customer' && String(p.collectorId || '') === sid && statusOf(p) === 'pending').reduce((a, p) => a + num(p.amount) - bankPart(p, p.amount), 0);
+        const pend = payments.filter(p => p.type === 'customer' && String(p.collectorId || '') === sid && statusOf(p) === 'pending').reduce((a, p) => a + num(p.amount) - bankPart(p, p.amount), 0)
+            + records.filter(r => heldPending(r) && isLive(r) && String(r.holdBy || '') === sid && isWalkSale(L, r)).reduce((a, r) => a + num(r.totalPrice) - bankPart(r, r.totalPrice), 0);
         const pendChi = expenses.filter(x => nvOfExp(x) === sid && statusOf(x) === 'pending').reduce((a, x) => a + num(x.amount), 0);
         const hold = [], rets = [];
         // Hàng NV đang giữ phải trả về kho (hàng khách trả lại / giao không hết): theo từng loại + kho
@@ -5855,20 +5996,22 @@ function App() {
         const prev = cus ? debtBefore(cus.id, '__new__', '9999-12-31', '~') : 0; // chỉ để hiển thị tình trạng nợ của khách, KHÔNG cộng vào đơn
         const shipOpen = !!(od.showShip || od.deliveryDate);
         const isNV = user.role === 'giaohang';
-        const isCus = !!cus || (!isNV && !!String(od.buyerName || '').trim()); // có tên khách (đã lưu hoặc mới) => theo dõi công nợ
+        const isCus = !!cus || (!isNV && !!String(od.buyerName || '').trim() && !isWalkName(od.buyerName)); // có tên khách (đã lưu hoặc mới) => theo dõi công nợ
         const paid = !isCus ? total : od.payMode === 'full' ? total : od.payMode === 'part' ? Math.min(parseVNNumber(od.paid), total) : 0;
         // còn có thể xuất của từng loại (trừ các dòng phía trên cùng loại)
         const nvAv = isNV ? nvSellable(user.staffId, od.editKey) : null;
+        // Đang sửa đơn: hàng của chính đơn này được tính lại là còn trong kho
+        const freeStock = catId => getStockForCategory(catId) + (od.editKey ? (orderIdx.recs.get(od.editKey) || []).reduce((a, r) => a + (countIn(r, true) && idOf(recCat(L, r)) === String(catId) ? num(r.quantity) : 0), 0) : 0);
         const availFor = (catId, uptoKey) => {
             let used = 0;
             for (const l of od.lines) { if (l.key === uptoKey) break; if (String(l.categoryId) === String(catId)) used += lineQty(l); }
-            return (nvAv ? (nvAv[String(catId)] || { q: 0 }).q : getStockForCategory(catId)) - used;
+            return (nvAv ? (nvAv[String(catId)] || { q: 0 }).q : freeStock(catId)) - used;
         };
         const seg = (val, opts, onPick) => h('div', { className: 'flex rounded-xl border p-1 bg-slate-50' },
             opts.map(([v, t]) => h('button', { key: v, type: 'button', onClick: () => onPick(v), className: `flex-1 py-2 px-2 rounded-lg text-sm font-bold whitespace-nowrap ${val === v ? 'bg-white shadow text-amber-700 ring-2 ring-amber-300' : 'text-slate-500'}` }, t)));
         const q = orderSearch.trim().toLowerCase();
         const recent = [...orderIdx.recs.keys()].map(k => { const rs = orderIdx.recs.get(k), c = recPartner(L, rs[0]);
-            return { key: k, no: rs[0].orderNo || rs[0].ticketNo, date: rs[0].date, at: rs[0].createdAt || '', name: c ? c.name : (rs[0].buyerName || 'Khách lẻ'), n: rs.filter(r => num(r.quantity) > 0).length, total: rs.reduce((a, r) => a + num(r.totalPrice), 0), rets: retsOfRecs(rs) }; })
+            return { key: k, no: rs[0].orderNo || rs[0].ticketNo, date: rs[0].date, at: rs[0].createdAt || '', name: c ? c.name : (rs[0].buyerName || 'Khách lẻ'), n: rs.map(effLine).filter(r => num(r.quantity) > 0).length, total: rs.reduce((a, r) => a + num(effLine(r).totalPrice), 0), rets: retsOfRecs(rs).concat(slipRets(orderIdx.slipsByOrder.get(k) || [])) }; })
             .filter(x => inRange(x.date, ordS, ordE) && (!q || (x.no + ' ' + x.name).toLowerCase().includes(q)) && (!ordRetOnly || x.rets.length))
             .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.at).localeCompare(String(a.at)));
         const oPages = Math.max(1, Math.ceil(recent.length / 6)), oPg = Math.min(ordPg, oPages - 1), pageO = recent.slice(oPg * 6, oPg * 6 + 6);
@@ -5941,8 +6084,8 @@ function App() {
                                 h('div', { className: 'flex justify-between items-center gap-2 pr-9 md:pr-0' }, head(`${i + 1}. Loại hàng`),
                                     stockTxt ? h('span', { className: `text-[11px] font-bold whitespace-nowrap ${over ? 'text-rose-600' : 'text-emerald-700'}` }, stockTxt) : null),
                                 h(Picker, { label: `Loại hàng dòng ${i + 1}`, bold: true, placeholder: 'Chọn loại hàng', value: l.categoryId, onChange: cid => setLine(l.key, { categoryId: cid, price: l.price || lastPrice(cid, od.partnerId) }),
-                                    options: categories.filter(c => String(c.id) === String(l.categoryId) || (nvAv ? !!nvAv[String(c.id)] : getStockForCategory(c.id) > 0)) // chỉ hiện loại còn hàng (NV: hàng đang cầm)
-                                        .map(c => ({ value: String(c.id), label: catLabelOf(c), sub: nvAv ? 'Đang cầm ' + dayText((nvAv[String(c.id)] || { q: 0 }).q) : 'Còn ' + dayText(getStockForCategory(c.id)) })) })),
+                                    options: categories.filter(c => String(c.id) === String(l.categoryId) || (nvAv ? !!nvAv[String(c.id)] : freeStock(c.id) > 0)) // chỉ hiện loại còn hàng (NV: hàng đang cầm)
+                                        .map(c => ({ value: String(c.id), label: catLabelOf(c), sub: nvAv ? 'Đang cầm ' + dayText((nvAv[String(c.id)] || { q: 0 }).q) : 'Còn ' + dayText(freeStock(c.id)) })) })),
                             // Giống phiếu nhập: Số lượng rộng + Dây/Quả liền bên · Giá/quả hẹp
                             h('div', { className: 'col-span-6 md:col-span-5 grid grid-cols-[minmax(0,1fr)_6rem] md:grid-cols-[minmax(0,1fr)_8rem] gap-2' },
                                 h('div', null, head('Số lượng'),
@@ -5970,7 +6113,7 @@ function App() {
                                     h('i', { className: `fas ${on ? 'fa-circle-check' : 'fa-circle'} mr-2 ${on ? 'text-amber-600' : 'text-slate-300'}` }), PAY_TERMS[v].label); })),
                             od.payMode === 'part' ? h('input', { type: 'text', inputMode: 'numeric', placeholder: 'Số tiền khách trả trước', value: formatVNNumberInput(od.paid), onChange: e => setOd({ ...od, paid: e.target.value }), className: INP + ' font-bold mt-2' }) : null,
                             (od.payMode === 'part' || od.payMode === 'full') ? h('div', { className: 'mt-2' }, seg(od.payMethod, [['cash', 'Tiền mặt'], ['bank', 'Chuyển khoản']], v => setOd({ ...od, payMethod: v }))) : null)
-                            : null,
+                            : h('div', null, lbl('Khách lẻ trả bằng'), seg(od.payMethod || 'cash', [['cash', 'Tiền mặt'], ['bank', 'Chuyển khoản']], v => setOd({ ...od, payMethod: v }))),
                         h('div', null, lbl('Ghi chú trên đơn'), h('input', { type: 'text', value: od.notes, onChange: e => setOd({ ...od, notes: e.target.value }), className: 'w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-[15px] focus:outline-none focus:ring-2 focus:ring-amber-400', placeholder: 'VD: Giao trước 7h sáng' }))),
                     h('div', { className: 'p-3 md:p-4 rounded-2xl bg-slate-50 space-y-1.5 text-sm' },
                         h('div', { className: 'flex justify-between' }, h('span', { className: 'text-slate-500' }, 'Tổng tiền hàng'), h('b', { className: 'text-lg' }, fmt(gross) + ' đ')),
@@ -6198,8 +6341,12 @@ function App() {
             debtStaffId: kind === 'customer' ? 'none' : '', amount: c.remaining > 0 ? String(c.remaining) : '', notes: kind === 'customer' ? 'Thu tiền khách hàng' : 'Trả tiền nhà cung cấp' });
         // Đã thu / trả hết thì không cần nút, chỉ hiện nhãn xanh
         // Trả / thu dư (số âm) do còn khoản chung sau khi xóa phiếu → nút dọn khoản dư
-        const overBtn = c => !viewOnly && partnerBal(kind, c.id).over > 0 ? h('button', { type: 'button', onClick: () => trimOverpay(kind, c.id, [], []),
-            className: 'shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap bg-rose-50 text-rose-700 border border-rose-200' }, h('i', { className: 'fas fa-broom mr-1' }), 'Xóa khoản dư') : null;
+        const redBtn = (icon, text, onClick) => h('button', { type: 'button', onClick, className: 'shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap bg-rose-50 text-rose-700 border border-rose-200' }, h('i', { className: `fas ${icon} mr-1` }), text);
+        const freePay = c => okPayments.some(x => x.type === kind && !x.staffId && num(x.amount) > 0 && !(kind === 'supplier' ? x.nhapId : x.orderNo) && idOf(payPartner(L, x)) === String(c.id)); // còn khoản chung để giảm
+        const overBtn = c => { if (viewOnly || !canPay || partnerBal(kind, c.id).over <= 0) return null;
+            const a = kind === 'customer' && user.role === 'admin' ? redBtn('fa-rotate-left', 'Hoàn tiền', () => openRefund(c.id)) : null, b = freePay(c) ? redBtn('fa-broom', 'Xóa khoản dư', () => trimOverpay(kind, c.id, [], [])) : null;
+            return a || b ? h('span', { className: 'inline-flex flex-wrap justify-end gap-1.5' }, a, b) : null; };
+        const overTag = () => h('span', { className: 'shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap bg-amber-100 text-amber-800' }, kind === 'customer' ? 'Khách trả dư' : 'Đã trả dư');
         const doneTag = () => h('span', { className: 'shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap', style: { background: '#E7F6EC', color: '#1E7B3C' } },
             h('i', { className: 'fas fa-circle-check' }), kind === 'customer' ? 'Đã thu đủ' : 'Đã trả đủ');
         const sumOf = k => rows.reduce((a, c) => a + c[k], 0), paidLb = kind === 'customer' ? 'Đã thu' : 'Đã trả', leftLb = kind === 'customer' ? 'Còn thu' : 'Còn nợ';
@@ -6208,7 +6355,7 @@ function App() {
             rows.length ? rows.map(c => h('div', { key: c.id, className: 'p-2.5 rounded-xl border bg-white space-y-1.5' },
                 h('div', { className: 'flex items-center justify-between gap-2' },
                     h('span', { className: 'font-bold text-slate-800 min-w-0 truncate' }, c.name),
-                    c.remaining < 0 ? (overBtn(c) || doneTag()) : c.remaining === 0 ? doneTag() : canPay ? h('button', { type: 'button', onClick: () => openPay(c), className: `shrink-0 px-3 py-1.5 text-white rounded-lg font-bold text-xs shadow ${kind === 'customer' ? 'bg-emerald-600' : 'bg-orange-600'}` }, kind === 'customer' ? 'Thu Tiền' : 'Trả Tiền') : null),
+                    c.remaining < 0 ? (overBtn(c) || overTag()) : c.remaining === 0 ? doneTag() : canPay ? h('button', { type: 'button', onClick: () => openPay(c), className: `shrink-0 px-3 py-1.5 text-white rounded-lg font-bold text-xs shadow ${kind === 'customer' ? 'bg-emerald-600' : 'bg-orange-600'}` }, kind === 'customer' ? 'Thu Tiền' : 'Trả Tiền') : null),
                 h('div', { className: 'grid grid-cols-3 gap-1 text-[11px]' },
                     h('div', null, h('div', { className: 'text-slate-400 font-semibold' }, 'Tổng'), h('div', { className: 'font-bold text-slate-700 whitespace-nowrap' }, `${fmt(c.totalAmount)} đ`)),
                     h('div', null, h('div', { className: 'text-slate-400 font-semibold' }, paidLb), h('div', { className: 'font-bold text-emerald-600 whitespace-nowrap' }, `${fmt(c.paidAmount)} đ`)),
@@ -6224,7 +6371,7 @@ function App() {
             h('td', { className: 'p-3 text-right font-semibold' }, `${fmt(c.totalAmount)} đ`),
             h('td', { className: 'p-3 text-right font-semibold text-emerald-600' }, `${fmt(c.paidAmount)} đ`),
             h('td', { className: 'p-3 text-right font-black text-rose-600' }, `${fmt(c.remaining)} đ`),
-            canPay ? h('td', { className: 'p-3 text-center' }, c.remaining < 0 ? (overBtn(c) || doneTag()) : c.remaining === 0 ? doneTag() :
+            canPay ? h('td', { className: 'p-3 text-center' }, c.remaining < 0 ? (overBtn(c) || overTag()) : c.remaining === 0 ? doneTag() :
                 h('button', {
                     onClick: () => openPay(c),
                     className: `px-3 py-1.5 text-white rounded-lg font-bold text-xs shadow ${kind === 'customer' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-orange-600 hover:bg-orange-700'}`
@@ -6237,7 +6384,7 @@ function App() {
             canPay ? h('td', null) : null)] : []), DW ? `Không có công nợ phát sinh ở ${whName(L, DW)}` : undefined)));
     };
 
-    const renderCongNo = () => h('div', { className: 'space-y-3 md:space-y-6' }, nvNopModal(), nvRetModal(), orderViewModal(), unsyncedNote(),
+    const renderCongNo = () => h('div', { className: 'space-y-3 md:space-y-6' }, orderView ? null : refundModal(), nvNopModal(), nvRetModal(), orderViewModal(), unsyncedNote(),
         // Một khối gộp: chọn kho (trái) + bộ lọc ngày (phải). Không lặp tiêu đề vì nút ☰ đã ghi tên tab
         h('div', { className: `${CARD} p-3 md:p-4 space-y-2` },
             h('div', { className: 'flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2' },
@@ -6282,13 +6429,13 @@ function App() {
             // Lịch sử phiếu thanh toán: điện thoại dùng thẻ gọn, 6 phiếu / trang
             const PG = 6, pages = Math.max(1, Math.ceil(payments.length / PG)), pg = Math.min(payPg, pages - 1), pageP = payments.slice(pg * PG, pg * PG + PG);
             const editPay = p => p.staffId ? handleEditGh(p, true) : setPayModal({ show: true, id: p.id, date: p.date, partnerId: idOf(payPartner(L, p)), partnerName: payNameOf(p), type: p.type, nhapId: p.nhapId || '', warehouseId: p.warehouseId || '', ...pmFrom(p, p.amount), debtStaffId: debtStaffOf(p), amount: String(p.amount), notes: p.notes });
-            const typeTag = p => h('span', { className: `px-1.5 py-0.5 rounded-md text-[11px] font-bold whitespace-nowrap ${p.type === 'supplier' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}` }, p.type === 'supplier' ? 'Trả NCC' : (p.staffId ? 'NV thu hộ' : 'Thu khách'));
+            const typeTag = p => h('span', { className: `px-1.5 py-0.5 rounded-md text-[11px] font-bold whitespace-nowrap ${p.type === 'supplier' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}` }, p.type === 'supplier' ? 'Trả NCC' : p.kind === 'hoan' ? 'Hoàn tiền' : (p.staffId ? 'NV thu hộ' : 'Thu khách'));
             return h('div', { className: `${CARD} p-3 md:p-6 space-y-3 md:space-y-4` },
             h('button', { type: 'button', onClick: () => setSqFold('payHist', !sqHidden['payHist']), 'aria-expanded': !sqHidden['payHist'], 'aria-label': (sqHidden['payHist'] ? 'Hiện' : 'Ẩn') + ' lịch sử phiếu thanh toán', className: 'w-full flex justify-between items-center gap-3 text-left' },
                 h('h3', { className: 'min-w-0 text-[15px] md:text-lg font-bold text-slate-800 truncate' }, 'Lịch Sử Phiếu Thanh Toán Công Nợ', h('span', { className: 'ml-1.5 text-xs font-semibold text-slate-400' }, `(${payments.length})`)),
                 h('span', { className: 'shrink-0 text-xs font-bold text-slate-500 px-2.5 py-1 rounded-lg bg-slate-100 whitespace-nowrap' }, h('i', { className: 'fas ' + (sqHidden['payHist'] ? 'fa-chevron-down' : 'fa-chevron-up') + ' md:mr-1' }), h('span', { className: 'hidden md:inline' }, sqHidden['payHist'] ? 'Hiện' : 'Ẩn'))),
             sqHidden['payHist'] ? null : h('div', { className: 'md:hidden space-y-2' },
-                pageP.length ? pageP.map(p => { const acts = [canEdit(user, 'payments', p) ? iconBtn('fa-pen', () => editPay(p), 'text-blue-600', 'Sửa') : null, canRemove(user, 'payments', p) ? iconBtn('fa-trash', () => removeItem('payments', p.id, 'Xóa phiếu thanh toán này?'), 'text-rose-600', 'Xóa') : null];
+                pageP.length ? pageP.map(p => { const acts = [canEdit(user, 'payments', p) && p.kind !== 'hoan' ? iconBtn('fa-pen', () => editPay(p), 'text-blue-600', 'Sửa') : null, canRemove(user, 'payments', p) ? iconBtn('fa-trash', () => removeItem('payments', p.id, 'Xóa phiếu thanh toán này?'), 'text-rose-600', 'Xóa') : null];
                     return h('div', { key: p.id, className: `p-2.5 rounded-xl border flex items-center gap-2 ${isApproved(p) ? 'bg-white' : 'bg-amber-50/60'}` },
                         h('div', { className: 'flex-1 min-w-0 space-y-0.5' },
                             h('div', { className: 'flex items-center justify-between gap-2' },
@@ -6306,14 +6453,14 @@ function App() {
             table([['Ngày'], ['Loại Thanh Toán'], ['Đối Tác'], ['Số Tiền', 'text-right'], ['Ghi Chú'], ['Người Nhập'], ['Trạng Thái'], ['Thao Tác', 'text-center']],
                 payments.map(p => h('tr', { key: p.id, className: isApproved(p) ? '' : 'bg-amber-50/40' },
                     h('td', { className: 'p-3 font-semibold text-xs whitespace-nowrap' }, fmtDayVN(p.date)),
-                    h('td', { className: 'p-3' }, h('span', { className: `px-2 py-1 rounded-md text-xs font-bold ${p.type === 'supplier' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}` }, p.type === 'supplier' ? 'Trả tiền NCC' : (p.staffId ? 'NV thu hộ' : 'Thu tiền Khách'))),
+                    h('td', { className: 'p-3' }, h('span', { className: `px-2 py-1 rounded-md text-xs font-bold ${p.type === 'supplier' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}` }, p.type === 'supplier' ? 'Trả tiền NCC' : p.kind === 'hoan' ? 'Hoàn tiền khách' : (p.staffId ? 'NV thu hộ' : 'Thu tiền Khách'))),
                     h('td', { className: 'p-3 font-bold' }, payNameOf(p), p.staffId ? h('div', { className: 'text-xs font-semibold text-violet-600' }, 'NV: ' + ((L.staff.byId[String(p.staffId)] || {}).name || p.staffId)) : null),
                     h('td', { className: 'p-3 text-right font-black text-emerald-600' }, `${fmt(p.amount)} đ`),
                     h('td', { className: 'p-3 text-slate-500 text-xs' }, h('div', { className: 'mb-1 flex flex-wrap gap-1' }, multiWh && p.warehouseId ? whBadge(L, p.warehouseId, whName(L, p.warehouseId)) : null, pmTag(p.amount, p.bankAmount)), p.notes),
                     h('td', { className: 'p-3 text-slate-500 text-xs' }, p.createdBy || '-'),
                     h('td', { className: 'p-3' }, statusBadge(p), rejectNote(p)),
                     h('td', { className: 'p-3 text-center whitespace-nowrap' },
-                        canEdit(user, 'payments', p) ? iconBtn('fa-pen', () => p.staffId ? handleEditGh(p, true) : setPayModal({ show: true, id: p.id, date: p.date, partnerId: idOf(payPartner(L, p)), partnerName: payNameOf(p), type: p.type, nhapId: p.nhapId || '', warehouseId: p.warehouseId || '', ...pmFrom(p, p.amount), debtStaffId: debtStaffOf(p), amount: String(p.amount), notes: p.notes }), 'text-blue-600', 'Sửa') : null,
+                        canEdit(user, 'payments', p) && p.kind !== 'hoan' ? iconBtn('fa-pen', () => p.staffId ? handleEditGh(p, true) : setPayModal({ show: true, id: p.id, date: p.date, partnerId: idOf(payPartner(L, p)), partnerName: payNameOf(p), type: p.type, nhapId: p.nhapId || '', warehouseId: p.warehouseId || '', ...pmFrom(p, p.amount), debtStaffId: debtStaffOf(p), amount: String(p.amount), notes: p.notes }), 'text-blue-600', 'Sửa') : null,
                         canRemove(user, 'payments', p) ? iconBtn('fa-trash', () => removeItem('payments', p.id, 'Xóa phiếu thanh toán này?'), 'text-rose-600', 'Xóa') : null)
                 )), 'Chưa có phiếu thanh toán nào'))); })()
     );
@@ -6364,7 +6511,7 @@ function App() {
                         dateFilter(sqS, setSqS, sqE, setSqE),
                         h('div', { className: 'rounded-xl bg-slate-50 px-3 divide-y divide-slate-200' },
                             h('p', { className: 'text-[11px] font-bold text-slate-400 uppercase pt-2 pb-1' }, kyTxt),
-                            line('Tổng thu', `${fmt(per.thu)} đ`, 'text-emerald-600', 'Thu khách + Thu khác'),
+                            line('Tổng thu', `${fmt(per.thu)} đ`, 'text-emerald-600', 'Thu khách (gồm khách lẻ) + Thu khác'),
                             line('Tổng chi', `${fmt(per.chi)} đ`, 'text-rose-600', `Trả NCC ${fmt(per.traNCC)} đ · Các khoản chi ${fmt(per.chiPhi + per.chiKhac)} đ`),
                             line('Chênh lệch thu − chi', `${per.du > 0 ? '+' : per.du < 0 ? '−' : ''}${fmt(Math.abs(per.du))} đ`, per.du >= 0 ? 'text-emerald-600' : 'text-rose-600'))) : null);
             })(),
@@ -6559,6 +6706,9 @@ function App() {
             .map(p => ({ date: p.date, at: p.createdAt || p.id, amt: num(p.amount), wh: p.warehouseId ? String(p.warehouseId) : '' }))
             .concat(records.filter(r => r.type === 'trahang' && isApproved(r) && idOf(recPartner(L, r)) === String(cid)).map(r => ({ date: r.date, at: r.createdAt || r.id, amt: num(r.totalPrice), wh: whOf(r) }))) // hàng khách trả: trừ nợ như tiền trả
             .sort(byDateAt);
+        // Tiền đã hoàn lại khách: bớt vào các khoản đã thu (mới nhất trước)
+        let back = -P.filter(p => p.amt < 0).reduce((a, p) => a + p.amt, 0);
+        for (let i = P.length - 1; i >= 0 && back > 0; i--) if (P[i].amt > 0) { const t = Math.min(back, P[i].amt); P[i].amt -= t; back -= t; }
         P.forEach(p => {
             let rest = p.amt;
             const take = list => { for (const x of list) { if (rest <= 0) break; const t = Math.min(rest, x.left); x.left -= t; rest -= t; } };
@@ -6870,9 +7020,11 @@ function App() {
     // Phiếu thu / chi đưa vào Nhật ký chung: tiền khách trả, trả NCC, khoản chi, thu/chi khác, NV nộp tiền
     const logMoneyRows = () => {
         const rows = [];
-        payments.forEach(p => { const amt = num(p.amount); if (!amt) return; const pt = payPartner(L, p), cus = p.type !== 'supplier';
-            rows.push({ _m: 1, id: 'p' + p.id, x: p, src: 'pay', date: p.date, at: p.createdAt || '', dir: cus ? 'in' : 'out', amount: amt, bank: bankPart(p, amt),
-                title: cus ? (p.kind === 'giao' ? 'NV thu tiền khách' : 'Khách trả tiền') : 'Trả tiền NCC', no: p.orderNo || '',
+        walkSales.forEach(w => rows.push({ _m: 1, id: w.id, x: w.x, src: 'walk', date: w.date, at: w.at, dir: w.amount < 0 ? 'out' : 'in', amount: Math.abs(w.amount), bank: w.bank,
+            title: w.amount < 0 ? 'Trả lại tiền khách lẻ' : w.holdBy ? 'NV thu tiền khách lẻ' : 'Khách lẻ trả tiền', no: w.no, partner: '', _pkey: '', notes: '' }));
+        payments.forEach(p => { const amt = Math.abs(num(p.amount)), hoan = num(p.amount) < 0; if (!amt) return; const pt = payPartner(L, p), cus = p.type !== 'supplier';
+            rows.push({ _m: 1, id: 'p' + p.id, x: p, src: 'pay', date: p.date, at: p.createdAt || '', dir: cus && !hoan ? 'in' : 'out', amount: amt, bank: Math.abs(bankPart(p, p.amount)),
+                title: hoan ? 'Hoàn tiền khách' : cus ? (p.kind === 'giao' ? 'NV thu tiền khách' : 'Khách trả tiền') : 'Trả tiền NCC', no: p.orderNo || '',
                 partner: pt ? pt.name : (p.partnerName || ''), _pkey: pt ? (cus ? 'c:' : 's:') + pt.id : '', notes: p.notes || '' }); });
         expenses.forEach(x => { const amt = num(x.amount); if (!amt) return;
             rows.push({ _m: 1, id: 'e' + x.id, x, src: 'exp', date: x.date, at: x.createdAt || '', dir: 'out', amount: amt, bank: bankPart(x, amt), title: 'Chi: ' + (x.category || 'khoản chi'), no: '', partner: [x.party, x.payee].find(v => v && v !== 'N/A') || '', _pkey: '', notes: x.notes || '', nv: !!nvOfExp(x) }); });
