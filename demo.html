@@ -1461,9 +1461,9 @@ const DEMO_MODE = false;
 // BẢN TEST: dữ liệu mẫu lưu trên máy, không kết nối Google Sheet
 const TEST_BUILD = true;
 const EGGS_PER_DAY = 300;
-const APP_BUILD = 'bh-1.14'; // số bản hiện trong Cấu Hình — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const APP_BUILD = 'bh-1.15'; // số bản hiện trong Cấu Hình — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
 const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
-const APP_API = 'bh-1.14'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
+const APP_API = 'bh-1.15'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
 // Mọi màu của app đi qua biến CSS --color-*. Mỗi bộ màu gồm 4 nhóm, mỗi nhóm sinh thang 50…950 từ 1 màu gốc:
@@ -2198,11 +2198,21 @@ function refundError(records, payments, L, rec) {
     const over = rec.orderNo ? orderSurplus(records, payments, rec.orderNo, rec.id) : customerSurplus(records, payments, L, c.id, rec.id);
     return -num(rec.amount) > over ? `Chỉ hoàn được tối đa ${fmt(Math.max(0, over))} đ (số ${c.name} đã trả dư${rec.orderNo ? ' của đơn ' + rec.orderNo : ''})` : null;
 }
+// Đơn giá, giảm giá, tiền thu là số nguyên (đồng). Phiếu cũ đã có đơn giá lẻ mà không đổi giá thì vẫn cho sửa chỗ khác.
+function intPriceError(rec, records) {
+    if (rec.type === 'trahang') return null; // giá lấy từ dòng đơn gốc
+    const name = { price: 'Đơn giá', orderPrice: 'Đơn giá', discount: 'Giảm giá', paidAmount: 'Tiền thu', bankAmount: 'Phần chuyển khoản' };
+    const bad = Object.keys(name).find(k => toInt(rec[k]) === null); if (!bad) return null;
+    const old = (records || []).find(r => String(r.id) === String(rec.id));
+    if (old && toInt(old.price) === null && num(old.price) === num(rec.price)) return null;
+    return `${name[bad]} phải là số nguyên (đồng), không có số lẻ`;
+}
 // Chuẩn hóa + kiểm tra 1 phiếu kho (dùng ở chế độ thử nghiệm; Code.gs có bản tương đương)
 function prepareRecordLocal(rec, records, L, payments) {
     const T = REC_TYPES[rec.type]; if (!T) return 'Loại phiếu không hợp lệ';
     rec.typeLabel = T.label;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(rec.date || ''))) rec.date = todayStr();
+    { const e = intPriceError(rec, records); if (e) return e; }
     rec.quantity = num(rec.quantity); rec.price = num(rec.price); rec.paidAmount = num(rec.paidAmount);
     if (rec.type === 'nopve') { if (rec.quantity <= 0 && rec.paidAmount <= 0) return 'Phiếu nộp về cần có số trứng trả hoặc số tiền nộp'; }
     else if (rec.quantity <= 0) return 'Số lượng phải lớn hơn 0';
@@ -2349,7 +2359,7 @@ const srvVerOk = v => { const m = /^bh-(\d+)\.(\d+)/.exec(String(v || '')); retu
 const srvHasSlip = v => { const m = /^bh-(\d+)\.(\d+)/.exec(String(v || '')); return !!m && (+m[1] > 1 || +m[2] >= 10); }; // phiếu trả hàng riêng: máy chủ bh-1.10 trở lên
 const srvHasRefund = v => { const m = /^bh-(\d+)\.(\d+)/.exec(String(v || '')); return !!m && (+m[1] > 1 || +m[2] >= 12); }; // hoàn tiền khách: máy chủ bh-1.12 trở lên
 const srvHasWhs = v => { const m = /^bh-(\d+)\.(\d+)/.exec(String(v || '')); return !!m && (+m[1] > 1 || +m[2] >= 13); }; // nhiều kho: máy chủ bh-1.13 trở lên
-const isLocked = (lockDate, d) => !!lockDate && !!d && String(d) <= String(lockDate);
+const isLocked = (lockDate, d) => !!lockDate && !!d && String(d).slice(0, 10) <= String(lockDate); // chỉ so phần ngày
 const MONEY_COLS = ['payments', 'expenses', 'cashflows'];
 // Hàng khách trả lại NV đang cầm (chưa nộp về kho), theo loại + kho — khớp thẻ công nợ NV (nvLedger)
 function staffHeld(records, sid, cat, wh, exceptId) {
@@ -2434,13 +2444,58 @@ function retQtyError(records, pay) {
     }
     return null;
 }
+// Khoản thu ghi kèm mã đơn cố định (orderUid): đơn đã được máy chủ đổi số vì trùng => khoản thu đi theo đúng đơn đó
+function payOrderLink(records, rec, existing) {
+    if (rec.type !== 'customer' || !rec.orderNo) return null;
+    const sales = (records || []).filter(r => r.type === 'xuat' && r.orderNo), no = String(rec.orderNo), uid = String(rec.orderUid || '');
+    if (uid) { const mine = sales.filter(r => String(r.orderUid || '') === uid);
+        if (mine.length && !mine.some(r => String(r.orderNo) === no)) { const to = String(mine[0].orderNo); if (rec.notes) rec.notes = String(rec.notes).split(no).join(to); rec.orderNo = to; }
+        else if (!mine.length && !existing) return `Đơn ${no} không còn trên sổ (có thể đã bị xóa) — chưa ghi khoản thu này.`; }
+    else if (!existing && !sales.some(r => String(r.orderNo) === no)) return `Đơn ${no} không còn trên sổ (có thể đã bị xóa) — chưa ghi khoản thu này.`;
+    return null;
+}
+// Khoản thu gắn đơn phải ghi cho đúng khách của đơn (phiếu cũ đã lệch sẵn thì vẫn cho sửa chỗ khác)
+function payOwnerError(records, L, rec, existing) {
+    if (rec.type !== 'customer' || !rec.orderNo || !rec.partnerId) return null;
+    if (existing && String(existing.orderNo || '') === String(rec.orderNo) && String(existing.partnerId || '') === String(rec.partnerId)) return null;
+    const rs = (records || []).filter(r => r.type === 'xuat' && isLive(r) && String(r.orderNo || '') === String(rec.orderNo)); if (!rs.length) return null;
+    return rs.some(r => idOf(recPartner(L, r)) === String(rec.partnerId)) ? null : `Đơn ${rec.orderNo} là của khách khác — chưa ghi khoản tiền này. Hãy tải lại rồi mở đúng đơn để ghi.`;
+}
+// Không thu quá số còn nợ của đơn, không trả quá số còn nợ của phiếu nhập (kể cả khi 2 máy cùng ghi, hoặc sửa phiếu cũ).
+// Giảm số tiền thì luôn cho. NV báo giao (chờ duyệt) không chặn ở đây: chủ xem và xử lý phần dư khi duyệt.
+function payCapError(records, payments, rec, existing, nv) {
+    const amt = num(rec.amount), key = rec.type === 'customer' ? 'orderNo' : 'nhapId', no = String(rec[key] || '');
+    if (!no || amt <= 0 || (nv && rec.kind === 'giao') || (rec.kind === 'giao' && statusOf(rec) !== 'approved')) return null;
+    if (existing && String(existing[key] || '') === no && amt <= num(existing.amount)) return null;
+    const cus = rec.type === 'customer', docs = (records || []).filter(r => isLive(r) && (cus ? r.type === 'xuat' && String(r.orderNo || '') === no : r.type === 'nhap' && String(r.id) === no));
+    if (!docs.length) return null;
+    const ids = new Set(docs.map(r => String(r.id))), sum = (a, k) => a.reduce((t, x) => t + num(x[k]), 0);
+    const total = sum(docs, 'totalPrice') - (cus ? sum((records || []).filter(r => r.type === 'trahang' && isApproved(r) && ids.has(String(r.retLineId || ''))), 'totalPrice') : 0);
+    const paid = sum((payments || []).filter(p => p.type === rec.type && String(p[key] || '') === no && String(p.id) !== String(rec.id) && (nv ? isLive(p) : isApproved(p))), 'amount');
+    if (amt <= total - paid) return null;
+    return `${cus ? 'Đơn ' + no : 'Phiếu nhập ' + (docs[0].ticketNo || '')} chỉ còn ${fmt(Math.max(0, total - paid))} đ (các khoản khác đã ${cus ? "thu" : "trả"} ${fmt(paid)} đ) — không ghi được ${fmt(amt)} đ. Có thể máy khác vừa ghi, hãy kiểm tra lại.`;
+}
+// Sau 1 nghiệp vụ: đơn đổi khách thì mọi khoản thu của đơn phải đổi theo (app cũ để sót => không ghi)
+function groupError(db, before, ids) {
+    const L = buildLinks(db), was = new Map((before || []).map(r => [String(r.id), r]));
+    for (const id of ids) {
+        const o = was.get(String(id)), r = (db.records || []).find(x => String(x.id) === String(id));
+        if (!o || !r || r.type !== 'xuat' || !r.orderNo || idOf(recPartner(L, o)) === idOf(recPartner(L, r))) continue;
+        const cid = idOf(recPartner(L, r));
+        if ((db.payments || []).some(p => p.type === 'customer' && isLive(p) && String(p.orderNo || '') === String(r.orderNo) && p.partnerId && String(p.partnerId) !== cid))
+            return `Đơn ${r.orderNo} đổi khách nhưng khoản thu của đơn vẫn ghi cho khách cũ — chưa ghi. Hãy tải lại trang để dùng bản app mới rồi sửa lại.`;
+    }
+    return null;
+}
 // opt: { lockDate, ren } — ren: bảng đổi số đơn trong cùng 1 lần gửi
 function validateSave(db, col, rec, existing, user, opt) {
     opt = opt || {};
     const L = buildLinks(db), nv = user.role === 'giaohang';
     for (const k of Object.keys(rec)) { const v = rec[k]; if (typeof v === 'string' && v.length > MAX_CELL) return `Nội dung quá dài (${k})`; }
     if (STATUS_COLS.includes(col) || col === 'cashflows') {
-        if (isLocked(opt.lockDate, rec.date) || (existing && isLocked(opt.lockDate, existing.date))) return lockMsg(opt.lockDate);
+        // phiếu chưa duyệt chưa vào sổ => được sửa sang ngày của kỳ còn mở
+        if (isLocked(opt.lockDate, rec.date) || (existing && isApproved(existing) && isLocked(opt.lockDate, existing.date))) return lockMsg(opt.lockDate);
+        if (!realDate(rec.date)) return `Ngày "${rec.date == null ? '' : rec.date}" không có thật hoặc không đúng dạng năm-tháng-ngày`;
     }
     if (col === 'records') {
         if (!REC_TYPES[rec.type]) return 'Loại phiếu không hợp lệ';
@@ -2466,13 +2521,16 @@ function validateSave(db, col, rec, existing, user, opt) {
     }
     if (MONEY_COLS.includes(col)) { const e = checkMoney(col, rec); if (e) return e; }
     if (col === 'payments') {
+        if (rec.orderNo && opt.ren) { const k = String(rec.orderNo) + '|' + String(rec.orderUid || ''); if (opt.ren[k]) { if (rec.notes) rec.notes = String(rec.notes).split(String(rec.orderNo)).join(opt.ren[k]); rec.orderNo = opt.ren[k]; } }
+        { const e = payOrderLink(db.records, rec, existing) || payOwnerError(db.records, L, rec, existing); if (e) return e; }
         if (rec.kind === 'hoan') { if (nv) return 'Nhân viên không được ghi hoàn tiền'; const e = refundError(db.records, db.payments, L, rec); if (e) return e; rec.debtStaffId = 'none'; linkPayment(rec, L); return null; }
         if (nv) {
             if (rec.type !== 'customer') return 'Nhân viên chỉ được ghi tiền thu của khách';
             if (!rec.orderNo || !staffOrderSet(db.records, user).has(String(rec.orderNo))) return 'Nhân viên chỉ được ghi tiền thu của đơn được giao hoặc đơn mình tạo';
         }
-        if (rec.orderNo && opt.ren) { const k = String(rec.orderNo) + '|' + String(rec.orderUid || ''); if (opt.ren[k]) rec.orderNo = opt.ren[k]; }
-        { const e = retQtyError(db.records, rec); if (e) return e; }
+        { const e = retQtyError(db.records, rec) || payCapError(db.records, db.payments, rec, existing, nv); if (e) return e; }
+        // chủ sửa phiếu báo giao đang chờ = duyệt luôn: hàng khách trả phải được trừ trước, như bấm Duyệt
+        if (existing && !isApproved(existing) && isApproved(rec)) { const e = validateReview(db, col, rec, 'approve', opt); if (e) return e; }
         if (rec.kind === 'giao') { if (rec.partnerId && !payPartner(L, rec)) return 'Khách hàng không tồn tại'; return null; }
         if (!payPartner(L, rec)) return 'Đối tác không tồn tại';
         if (rec.staffId && (rec.type !== 'customer' || !L.staff.byId[String(rec.staffId)])) return 'Nhân viên thu tiền không hợp lệ';
@@ -2494,8 +2552,8 @@ function validateSave(db, col, rec, existing, user, opt) {
 function validateReview(db, col, rec, decision, opt) {
     opt = opt || {};
     if (!STATUS_COLS.includes(col)) return 'Loại dữ liệu không duyệt được';
+    if (decision !== 'approve') return null; // từ chối không đổi số sổ => làm được cả khi kỳ đã khóa
     if (isLocked(opt.lockDate, rec.date)) return lockMsg(opt.lockDate);
-    if (decision !== 'approve') return null;
     const L = buildLinks(db);
     if (col === 'records') return stockError({ ...rec, status: 'approved' }, db.records, L, false);
     if (col === 'payments' && rec.kind === 'giao' && rec.retQty) {
@@ -2511,7 +2569,7 @@ function validateReview(db, col, rec, decision, opt) {
 function validateRemove(db, col, target, user, opt) {
     opt = opt || {};
     if (!target) return null;
-    if ((STATUS_COLS.includes(col) || col === 'cashflows') && isLocked(opt.lockDate, target.date)) return lockMsg(opt.lockDate);
+    if ((STATUS_COLS.includes(col) || col === 'cashflows') && isApproved(target) && isLocked(opt.lockDate, target.date)) return lockMsg(opt.lockDate); // phiếu chờ duyệt / bị từ chối: xóa được
     const L = buildLinks(db);
     if (col === 'payments') return cashGuardError(L, db.records, db.payments, db.records, replaceIn(db.payments, target, null), [String(target.staffId || '')], 'xóa');
     if (col === 'records' && target.type === 'xuat' && slipQtyOf(db.records, target.id)) return `Đơn ${target.orderNo || target.ticketNo || ''} đã có phiếu trả hàng — hãy xóa phiếu trả hàng trước.`;
@@ -2806,7 +2864,7 @@ async function localApi(action, p, token) {
         }
         case 'save': {
             const col = p.collection;
-            const item = { ...(p.item || {}) }, base = item._base;
+            const item = { ...(p.item || {}) }, base = item._base, keepSt = !!item._keep;
             ['status', 'approvedBy', 'approvedAt', 'rejectReason', 'createdBy', 'createdAt', 'updatedBy', 'updatedAt'].forEach(k => delete item[k]);
             Object.keys(item).forEach(k => { if (k.charAt(0) === '_') delete item[k]; });
             if (!canWrite(user, col)) throw apiError('Bạn không có quyền ghi dữ liệu này', 'PERM');
@@ -2826,7 +2884,7 @@ async function localApi(action, p, token) {
             const rec = { ...(existing || {}), ...item };
             if (!existing) { rec.id = item.id || newId(); rec.createdBy = user.username; rec.createdAt = now; }
             rec.updatedBy = user.username; rec.updatedAt = existing && existing.updatedAt >= now ? new Date(Date.parse(existing.updatedAt) + 1).toISOString() : now;
-            if (STATUS_COLS.includes(col)) setStatus(rec, user.role === 'admin' ? 'approved' : 'pending');
+            if (STATUS_COLS.includes(col) && !(keepSt && existing && user.role === 'admin')) setStatus(rec, user.role === 'admin' ? 'approved' : 'pending');
             const L = buildLinks(db);
             if (col !== 'users') { const err = validateSave(db, col, rec, existing, user, { lockDate: (db.meta || {}).lockDate || '' }); if (err) throw apiError(err); }
             if (col === 'users') {
@@ -3423,6 +3481,7 @@ function App() {
     const [lockDate, setLockDate] = useState(''); // khóa sổ đến hết ngày này ('' = không khóa)
     const [lockDraft, setLockDraft] = useState('');
     const [viewOn, setViewOn] = useState(null); // tài khoản chỉ xem đang bật? (máy chủ báo cho chủ cửa hàng)
+    const [histErr, setHistErr] = useState(''); // máy chủ báo có lần không ghi được Lịch sử sửa xóa
     const [viewForm, setViewForm] = useState({ pw: '', vp: '', vp2: '' });
     // Máy chủ đã trả lời mà không phải bh-1.9 trở lên (kể cả bản rất cũ không ghi phiên bản) => coi là bản cũ: KHÔNG gửi ghi sổ
     const oldServer = isRemote && !!serverVer && !srvVerOk(serverVer);
@@ -3519,6 +3578,7 @@ function App() {
     // Khóa sổ: chứng từ có ngày từ ngày khóa trở về trước không sửa / xóa / duyệt được (máy chủ cũng chặn)
     const lockedErr = (col, ...xs) => (STATUS_COLS.includes(col) || col === 'cashflows') && lockDate && xs.some(x => x && isLocked(lockDate, x.date)) ? lockMsg(lockDate) : null;
 
+    const bookedOnly = x => x && isApproved(x) ? x : null; // phiếu chờ duyệt / bị từ chối chưa vào sổ => khóa sổ không giữ lại
     // Áp các thao tác chưa gửi xong lên dữ liệu tải từ Sheet (để tải lại không làm mất phiếu đang chờ)
     const applyOutbox = (data, ops) => {
         const out = { ...data };
@@ -3541,6 +3601,7 @@ function App() {
             const res = await api('getAll', !isRemote ? {} : force === true ? { force: true } : { ver: verRef.current });
             if (res.lockDate !== undefined) setLockDate(res.lockDate || '');
             if (res.viewOn !== undefined) setViewOn(!!res.viewOn);
+            if (res.histErr !== undefined) setHistErr(res.histErr || '');
             if (res.same) { setLastSync(new Date().toLocaleTimeString('vi-VN')); setLoaded(true); } // không có gì mới: không tải, không vẽ lại
             // tải nền mà trong lúc đó vừa gửi xong 1 đợt => bỏ kết quả cũ, lần sau tải lại
             else {
@@ -3747,9 +3808,9 @@ function App() {
             // Dữ liệu mới nhất (gồm mục vừa lưu trong cùng thao tác, vd. khách mới rồi đến đơn của khách đó) — không chờ màn hình vẽ lại
             const D = liveDb.current || db, LL = D === db ? L : buildLinks(D);
             const existing = (D[col] || []).find(x => String(x.id) === String(item.id));
-            const rec = { ...(existing || {}), ...item, id: String(item.id || newId()) };
-            delete rec._sync; delete rec._syncError; delete rec._base;
-            { const le = lockedErr(col, rec, existing); if (le) { showToast(le, 'error'); return null; } }
+            const rec = { ...(existing || {}), ...item, id: String(item.id || newId()) }, keepSt = !!(item._keep && existing && user.role === 'admin'); // _keep: giữ nguyên trạng thái duyệt của phiếu
+            delete rec._sync; delete rec._syncError; delete rec._base; delete rec._keep;
+            { const le = lockedErr(col, rec, bookedOnly(existing)); if (le) { showToast(le, 'error'); return null; } }
             // Phiên bản phiếu đang sửa (updatedAt lúc tải về): máy chủ thấy đã khác => báo sửa trùng, không ghi đè
             const base = existing ? (existing._base !== undefined ? existing._base : String(existing.updatedAt || '')) : undefined;
             const grp = grpRef.current ? grpRef.current.id : '';
@@ -3759,15 +3820,18 @@ function App() {
             if (col === 'records') { const err = prepareRecordLocal(rec, D.records || [], LL, D.payments || []); if (err && !(user.role === 'giaohang' && /^Không đủ hàng/.test(err))) { showToast(err, 'error'); return null; } }
             if (col === 'payments' && rec.kind === 'giao') rec.amount = Math.max(0, num(rec.amount));
             else if (col === 'payments') { const err = paymentDebtError(D.records, D.payments, LL, rec) || (existing ? cashGuardError(LL, D.records, D.payments, D.records, replaceIn(D.payments, existing, rec), [String(existing.staffId || ''), String(rec.staffId || '')], 'sửa') : null); if (err) { showToast(err, 'error'); return null; } }
-            if (STATUS_COLS.includes(col)) {
+            if (STATUS_COLS.includes(col) && !keepSt) {
                 const adm = user.role === 'admin';
                 Object.assign(rec, { status: adm ? 'approved' : 'pending', approvedBy: adm ? user.username : '', approvedAt: adm ? now : '', rejectReason: '' });
             }
+            // Sau khi đã có trạng thái: thu / trả quá số còn nợ của đơn, phiếu nhập
+            if (col === 'payments' && rec.kind !== 'hoan') { const err = payCapError(D.records, D.payments, rec, existing, user.role === 'giaohang'); if (err) { showToast(err, 'error'); return null; } }
             const local = normalizeItem(col, rec);
             if (base !== undefined) local._base = base;
             const send = { ...rec };
             ['createdBy', 'createdAt', 'updatedBy', 'updatedAt', 'status', 'approvedBy', 'approvedAt', 'rejectReason'].forEach(k => delete send[k]);
             if (base !== undefined) send._base = base;
+            if (keepSt) send._keep = 1;
             setDb(prev => ({ ...prev, [col]: upsertArr(prev[col], { ...local, _sync: 'pending' }) }));
             liveDb.current = { ...D, [col]: upsertArr(D[col], { ...local, _sync: 'pending' }) };
             // Sửa lại phiếu còn nằm trong hàng chờ (chưa gửi) => thay luôn thao tác cũ
@@ -3778,7 +3842,7 @@ function App() {
             } else queueOp({ action: 'save', collection: col, item: send, local, ...(grp ? { grp } : {}), isNew: !existing || outboxRef.current.some(o => o.action === 'save' && o.isNew && String(o.local.id) === rec.id) });
             return local;
         }
-        { const ex0 = (db[col] || []).find(x => String(x.id) === String(item.id)); const le = lockedErr(col, item, ex0); if (le) { showToast(le, 'error'); return null; }
+        { const ex0 = (db[col] || []).find(x => String(x.id) === String(item.id)); const le = lockedErr(col, item, bookedOnly(ex0)); if (le) { showToast(le, 'error'); return null; }
           if (ex0 && item._base === undefined) item = { ...item, _base: String(ex0.updatedAt || '') }; }
         setBusy(true);
         try {
@@ -3791,7 +3855,7 @@ function App() {
 
     const removeItem = async (col, id, confirmText, silent) => {
         if (viewOnly) { showToast('Tài khoản chỉ xem — không được chỉnh sửa', 'error'); return false; }
-        { const t0 = ((liveDb.current || db)[col] || []).find(x => String(x.id) === String(id)), le = lockedErr(col, t0); if (le) { showToast(le, 'error'); return false; } }
+        { const t0 = ((liveDb.current || db)[col] || []).find(x => String(x.id) === String(id)), le = lockedErr(col, bookedOnly(t0)); if (le) { showToast(le, 'error'); return false; } }
         if (col === 'payments') {
             const target = payments.find(p => String(p.id) === String(id));
             const err = target && target.staffId ? cashGuardError(L, records, payments, records, replaceIn(payments, target, null), [String(target.staffId)], 'xóa') : null;
@@ -4293,7 +4357,7 @@ function App() {
             for (const x of items) {
                 const bank = Math.min(bankLeft, x.amt); bankLeft -= bank;
                 const saved = await saveItem('payments', { date: payModal.date || todayStr(), partnerId: String(partner.id), partnerName: partner.name, type: 'customer', amount: x.amt,
-                    orderNo: x.o.key, notes: payModal.notes && payModal.notes !== 'Thu tiền khách hàng' ? payModal.notes : `Thu tiền đơn ${x.o.no}`, staffId: '', debtStaffId: 'none', warehouseId: x.o.wh, bankAmount: bank });
+                    orderNo: x.o.key, ...uidOf(x.o.key), notes: payModal.notes && payModal.notes !== 'Thu tiền khách hàng' ? payModal.notes : `Thu tiền đơn ${x.o.no}`, staffId: '', debtStaffId: 'none', warehouseId: x.o.wh, bankAmount: bank });
                 if (!saved) return;
             }
             showToast(`Đã thu ${fmt(total)} đ cho ${items.length} đơn`); setPayModal(blankPay); return;
@@ -4462,7 +4526,7 @@ function App() {
     const doReview = async (items, decision, reason) => {
         if (!items.length) return false;
         const D0 = liveDb.current || db;
-        { const bad = items.map(it => lockedErr(it.collection, (D0[it.collection] || []).find(x => String(x.id) === String(it.id)))).find(Boolean); if (bad) { showToast(bad, 'error'); return false; } }
+        if (decision === 'approve') { const bad = items.map(it => lockedErr(it.collection, (D0[it.collection] || []).find(x => String(x.id) === String(it.id)))).find(Boolean); if (bad) { showToast(bad, 'error'); return false; } }
         // at = updatedAt của phiếu admin đang xem: NV sửa phiếu sau đó => máy chủ không duyệt (tránh duyệt số tiền khác số đã xem)
         items = items.map(it => { if (it.at !== undefined) return it; const x = (D0[it.collection] || []).find(y => String(y.id) === String(it.id));
             return x ? { ...it, at: x._base !== undefined ? x._base : String(x.updatedAt || '') } : it; });
@@ -4745,7 +4809,8 @@ function App() {
     // Khóa sổ: chứng từ có ngày từ ngày khóa trở về trước không thêm / sửa / xóa / duyệt được nữa (máy chủ chặn)
     const saveLock = async d => {
         d = String(d || '');
-        if (d && !(await askConfirm(`Khóa sổ đến hết ngày ${fmtDayVN2(d)}?\n\nSau khi khóa, không ai thêm / sửa / xóa / duyệt được chứng từ có ngày từ ${fmtDayVN2(d)} trở về trước (kể cả ghi trả hàng cho đơn cũ). Có thể mở khóa lại sau.`, 'Khóa sổ'))) return;
+        const wait = d ? pendingAll.filter(({ x }) => isLocked(d, x.date)).length : 0; // phiếu chờ duyệt nằm trong kỳ sắp khóa
+        if (d && !(await askConfirm(`Khóa sổ đến hết ngày ${fmtDayVN2(d)}?${wait ? `\n\nCÒN ${wait} PHIẾU CHỜ DUYỆT trong kỳ này. Khóa rồi thì không duyệt được nữa, chỉ từ chối hoặc xóa được. Nên duyệt trước khi khóa.` : ''}\n\nSau khi khóa, không ai thêm / sửa / xóa / duyệt được chứng từ có ngày từ ${fmtDayVN2(d)} trở về trước (kể cả ghi trả hàng cho đơn cũ). Có thể mở khóa lại sau.`, 'Khóa sổ'))) return;
         setBusy(true);
         try { const r = await api('setLock', { lockDate: d }); setLockDate(r.lockDate || ''); setLockDraft(''); showToast(d ? `Đã khóa sổ đến hết ngày ${fmtDayVN2(d)}` : 'Đã mở khóa sổ'); if (isRemote) loadAll(true); }
         catch (e) { handleError(e); } finally { setBusy(false); }
@@ -4829,6 +4894,7 @@ function App() {
     const okRecords = useMemo(() => committed('records', records).filter(isApproved), [records, outbox, isRemote]);
     const okPayments = useMemo(() => committed('payments', payments).filter(isApproved), [payments, outbox, isRemote]);
     const okExpenses = useMemo(() => committed('expenses', expenses).filter(isApproved), [expenses, outbox, isRemote]);
+    const okCash = useMemo(() => committed('cashflows', cashflows), [cashflows, outbox, isRemote]);
     // Dòng nhắc trên báo cáo khi còn thao tác chưa lên Sheet
     const unsyncedNote = () => { if (!isRemote) return null; const p = outbox.filter(o => !o.error).length, e = outbox.filter(o => o.error).length; if (!p && !e) return null;
         return h('button', { type: 'button', onClick: () => setSyncPanel(true), className: 'w-full text-left p-3 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900 flex items-start gap-2' },
@@ -4941,7 +5007,7 @@ function App() {
     const chiPhiKhac = expRev.filter(ex => RW == null || String(ex.warehouseId || '') === RW).reduce((a, ex) => a + ex.amount, 0);
     const chiPhiChung = RW == null ? 0 : expRev.filter(ex => !ex.warehouseId).reduce((a, ex) => a + ex.amount, 0);
     // Thu khác (ghi ở Sổ quỹ) cộng vào lợi nhuận — trừ khoản góp vốn / vay (inType 'von') và tiền NV nộp về (đã tính ở doanh thu)
-    const laiTienGui = RW != null ? 0 : cashflows.filter(cf => inRange(cf.date, revStartDate, revEndDate) && cf.flowType === 'in' && cf.kind !== 'nvnop' && cf.inType !== 'von').reduce((a, cf) => a + num(cf.amount), 0);
+    const laiTienGui = RW != null ? 0 : okCash.filter(cf => inRange(cf.date, revStartDate, revEndDate) && cf.flowType === 'in' && cf.kind !== 'nvnop' && cf.inType !== 'von').reduce((a, cf) => a + num(cf.amount), 0);
     const loiNhuan = (doanhThuXuat + laiTienGui) - (giaVon.cost + chiPhiKhac);
     // Xem riêng 1 kho: chưa trừ chi phí chung nên chỉ là "lãi góp của kho", không phải lợi nhuận thuần
     const tenLai = RW ? 'Lãi Góp Của Kho' : 'Lợi Nhuận Thuần', tamTinh = giaVon.over > 0;
@@ -4969,7 +5035,7 @@ function App() {
 
     // Sổ quỹ: tiền NV thu chỉ vào quỹ công ty khi NV nộp về. fundOf(s,e): số liệu quỹ trong khoảng ngày (rỗng = không giới hạn)
     const fundOf = (fs, fe) => { const R = d => inRange(d, fs, fe);
-        const pay = okPayments.filter(p => R(p.date)), rec = okRecords.filter(r => R(r.date)), cf = cashflows.filter(c => R(c.date)), ex = okExpenses.filter(x => R(x.date) && !nvOfExp(x));
+        const pay = okPayments.filter(p => R(p.date)), rec = okRecords.filter(r => R(r.date)), cf = okCash.filter(c => R(c.date)), ex = okExpenses.filter(x => R(x.date) && !nvOfExp(x));
         const sumBank = (list, amt) => list.reduce((a, x) => a + bankPart(x, amt(x)), 0), sumA = (list, amt) => list.reduce((a, x) => a + num(amt(x)), 0);
         // Tiền NV thu: phần tiền mặt NV cầm (vào quỹ khi NV nộp tiền); phần khách chuyển khoản thẳng vào TK cửa hàng => vào quỹ ngay. Khoản chi NV ghi: trừ vào tiền NV giữ, không trừ quỹ
         const cusPay = pay.filter(p => p.type === 'customer' && !p.staffId), nop = rec.filter(r => r.type === 'nopve'), cin = cf.filter(c => c.flowType === 'in'), cout = cf.filter(c => c.flowType === 'out'), sup = pay.filter(p => p.type === 'supplier');
@@ -5633,6 +5699,8 @@ function App() {
                     btn('fa-rotate-left', retBySlip(o.key) ? 'Khách trả hàng (phiếu trả hàng)' : 'Khách trả hàng', () => { setOrderView(null); openRetBox(o.key); }, 'bg-orange-50 text-orange-800 border border-orange-200 hover:bg-orange-100')) : null));
     };
 
+    // Mã đơn cố định gửi kèm khoản tiền: đơn bị đổi số vì trùng thì khoản tiền vẫn đi theo đúng đơn
+    const uidOf = key => { const r = (orderIdx.recs.get(key) || [])[0]; return r && r.orderUid ? { orderUid: String(r.orderUid) } : {}; };
     // Các đơn của khách còn chưa thu đủ (cũ nhất trước) — dùng khi thu tiền theo từng đơn
     const openOrdersOf = cid => {
         const keys = [];
@@ -5651,7 +5719,7 @@ function App() {
         if (amt <= 0) { showToast('Số tiền phải lớn hơn 0', 'error'); return; }
         if (amt > o.total - o.paid) { showToast(`Đơn ${o.no} chỉ còn ${fmt(Math.max(0, o.total - o.paid))} đ`, 'error'); return; }
         const saved = await saveItem('payments', { date: payOrder.date || todayStr(), type: 'customer', partnerId: String(c.id), partnerName: c.name, amount: amt,
-            bankAmount: payOrder.method === 'bank' ? amt : 0, warehouseId: whOf(o.recs[0]), orderNo: o.key, debtStaffId: 'none', notes: `Thu tiền đơn ${o.no}` });
+            bankAmount: payOrder.method === 'bank' ? amt : 0, warehouseId: whOf(o.recs[0]), orderNo: o.key, ...uidOf(o.key), debtStaffId: 'none', notes: `Thu tiền đơn ${o.no}` });
         if (!saved) return;
         showToast(`Đã ghi thu ${fmt(amt)} đ cho đơn ${o.no}`);
         setPayOrder(null);
@@ -5673,7 +5741,7 @@ function App() {
         if (left > 0) parts.push({ k: '', t: left });
         setBusy(true);
         try { if (!(await runGroup(async () => { for (const x of parts) if (!(await saveItem('payments', { date: f.date || todayStr(), type: 'customer', kind: 'hoan', partnerId: f.cid, partnerName: c.name, amount: -x.t, bankAmount: f.method === 'bank' ? -x.t : 0,
-                warehouseId: x.k ? whOf(orderIdx.recs.get(x.k)[0]) : surplusWh(f.cid), orderNo: x.k, debtStaffId: 'none', notes: 'Hoàn tiền khách' + (x.k ? ` — đơn ${x.k}` : '') }))) return false; return true; }))) return;
+                warehouseId: x.k ? whOf(orderIdx.recs.get(x.k)[0]) : surplusWh(f.cid), orderNo: x.k, ...uidOf(x.k), debtStaffId: 'none', notes: 'Hoàn tiền khách' + (x.k ? ` — đơn ${x.k}` : '') }))) return false; return true; }))) return;
             showToast(`Đã hoàn ${fmt(amt)} đ cho ${c.name} — đã trừ quỹ`); setRefund(null);
         } finally { setBusy(false); } };
     const refundModal = () => { const f = refund, c = f && L.cus.byId[f.cid]; if (!c) return null; const max = refundMax(f);
@@ -5773,6 +5841,16 @@ function App() {
             if (target < hadPaid) { showToast(`Đơn đã thu ${fmt(hadPaid)} đ — muốn giảm hãy xóa khoản thu ở Công nợ.`, 'error'); return; }
             paid = isCus ? target - hadPaid : 0; // phần cần ghi thêm
         }
+        // Đổi đơn của khách quen thành Khách lẻ: đơn khách lẻ tự tính là đã thu đủ, nên bỏ các khoản thu cũ của đơn (không thì vẫn nằm ở công nợ khách cũ)
+        const toWalk = !!editKey && !isCus && !isNV && oldPays.length > 0, oldBank = toWalk ? oldPays.reduce((a, p) => a + bankPart(p, p.amount), 0) : 0;
+        if (toWalk) {
+            if (oldPays.some(p => num(p.amount) && (p.collectorId || p.staffId || p.kind === 'giao')) || oldPays.some(p => statusOf(p) === 'pending')) { showToast('Đơn có khoản nhân viên thu hoặc báo giao đang chờ duyệt — không đổi sang Khách lẻ được. Hãy xử lý khoản đó trước.', 'error'); return; }
+            if (hadPaid > total) { showToast(`Đơn đã thu ${fmt(hadPaid)} đ, nhiều hơn tổng mới ${fmt(total)} đ. Hãy hoàn tiền hoặc xóa bớt khoản thu trước.`, 'error'); return; }
+            if (!(await askConfirm(`Đổi đơn ${no} sang Khách lẻ?\n\nĐơn khách lẻ tính là đã thu đủ ${fmt(total)} đ vào ngày bán. ${fmt(hadPaid)} đ đã thu của khách cũ được chuyển vào đơn này, không còn ở công nợ của khách cũ.${hadPaid < total ? `\n\nĐơn mới thu ${fmt(hadPaid)} đ: chỉ đổi nếu đã thu nốt ${fmt(total - hadPaid)} đ.` : ''}`, 'Đổi khách'))) return;
+        }
+        // khoản chuyển khoản đã thu giữ nguyên là chuyển khoản, chia vào các dòng của đơn khách lẻ
+        let bankLeft = od.payMethod === 'bank' ? total : oldBank;
+        const lineBank = lines.map((l, i) => { const t = lineTotal(l) - discs[i], b = Math.max(0, Math.min(bankLeft, t)); bankLeft -= b; return b; });
         setBusy(true);
         // Mã đơn cố định (orderUid): các dòng + khoản thu của cùng 1 đơn; đơn cũ chưa có thì giữ trống. Máy chủ dùng để phân biệt 2 đơn trùng số.
         const uid = String((oldRecs[0] && oldRecs[0].orderUid) || (editKey ? '' : 'o' + newId()));
@@ -5803,7 +5881,7 @@ function App() {
                     warehouseId: String(nvAv && nvAv[String(cat.id)] ? nvAv[String(cat.id)].wh : lineWh(i)), categoryId: String(cat.id), itemType: catLabelOf(cat), inputMode: l.mode, inputQty: parseVNNumber(l.qty),
                     ...(nvAv ? { fromHold: '1', holdBy: String(user.staffId) } : {}),
                     quantity: q, price, discount: discs[i], orderDiscount: disc, discMode: disc ? (od.discMode || 'vnd') : '', discInput: disc ? String(od.discount) : '',
-                    totalPrice: q * price - discs[i], bankAmount: !cus && od.payMethod === 'bank' ? q * price - discs[i] : 0, partnerId: idOf(cus), partner: cus ? cus.name : 'Khách lẻ',
+                    totalPrice: q * price - discs[i], bankAmount: !cus ? lineBank[i] : 0, partnerId: idOf(cus), partner: cus ? cus.name : 'Khách lẻ',
                     buyerName: cus || isWalkName(od.buyerName) ? '' : (od.buyerName || '').trim(), buyerPhone: cus ? '' : (od.buyerPhone || '').trim(),
                     staffId: '', staff: 'N/A', notes: od.notes || '', orderNotes: od.notes || '',
                     payTerm: cus ? od.payMode : 'full', deliveryDate: od.deliveryDate || '', deliveryAddress: (od.deliveryAddress || '').trim(),
@@ -5812,8 +5890,12 @@ function App() {
                 if (!saved) return false;
             }
             if (editKey) {
-                for (const p of oldPays) if (String(p.orderNo) !== no || (cus && String(p.partnerId) !== String(cus.id)))   // đổi số đơn / khách => cập nhật khoản thu
-                    if (!(await saveItem('payments', { ...p, orderNo: no, ...(uid ? { orderUid: uid } : {}), ...(cus ? { partnerId: String(cus.id), partnerName: cus.name } : {}) }))) return false;
+                if (toWalk) for (const p of oldPays) {
+                    if (num(p.amount)) { if (!(await removeItem('payments', p.id, null, true))) return false; }
+                    else if (!(await saveItem('payments', { ...p, orderNo: no, partnerId: '', partnerName: 'Khách lẻ', ...(isApproved(p) ? {} : { _keep: 1 }) }))) return false; // NV báo đã giao, không thu tiền: giữ lại
+                }
+                else for (const p of oldPays) if (String(p.orderNo) !== no || (cus && String(p.partnerId) !== String(cus.id)))   // đổi số đơn / khách => cập nhật khoản thu
+                    if (!(await saveItem('payments', { ...p, orderNo: no, ...(uid ? { orderUid: uid } : {}), ...(cus ? { partnerId: String(cus.id), partnerName: cus.name } : {}), ...(isApproved(p) ? {} : { _keep: 1 }) }))) return false; // khoản chờ duyệt vẫn chờ duyệt
             }
             if (cus && paid > 0) {
                 if (!(await saveItem('payments', { date, type: 'customer', partnerId: String(cus.id), partnerName: cus.name, amount: paid, bankAmount: od.payMethod === 'bank' ? paid : 0,
@@ -6016,7 +6098,7 @@ function App() {
             .concat(walkSales.filter(w => w.holdBy === sid).map(w => ({ id: w.id, date: w.date, createdAt: w.at, orderNo: w.no, partnerName: 'Khách lẻ', amount: w.amount, bankAmount: w.bank }))); // NV bán hàng đang cầm cho khách lẻ
         const thuTM = thuL.reduce((a, p) => a + num(p.amount) - bankPart(p, p.amount), 0), thuCK = thuL.reduce((a, p) => a + bankPart(p, p.amount), 0);
         const chiL = okExpenses.filter(x => nvOfExp(x) === sid), chi = chiL.reduce((a, x) => a + num(x.amount), 0);
-        const nopL = cashflows.filter(c => c.kind === 'nvnop' && String(c.nvId || '') === sid), nop = nopL.reduce((a, c) => a + num(c.amount), 0);
+        const nopL = okCash.filter(c => c.kind === 'nvnop' && String(c.nvId || '') === sid), nop = nopL.reduce((a, c) => a + num(c.amount), 0);
         const pend = payments.filter(p => p.type === 'customer' && String(p.collectorId || '') === sid && statusOf(p) === 'pending').reduce((a, p) => a + num(p.amount) - bankPart(p, p.amount), 0)
             + records.filter(r => heldPending(r) && isLive(r) && String(r.holdBy || '') === sid && isWalkSale(L, r)).reduce((a, r) => a + num(r.totalPrice) - bankPart(r, r.totalPrice), 0);
         const pendChi = expenses.filter(x => nvOfExp(x) === sid && statusOf(x) === 'pending').reduce((a, x) => a + num(x.amount), 0);
@@ -6161,7 +6243,7 @@ function App() {
         const retVal = rets.reduce((a, x) => a + Math.round(x.q * x.price), 0), left2 = Math.max(0, giaoLiveLeft(g) - retVal);
         if (amt > left2) { showToast(`Số tiền thu lớn hơn số còn phải thu (${fmt(left2)} đ)`, 'error'); return; }
         const r0 = (orderIdx.recs.get(g.key) || [])[0], cus = r0 ? recPartner(L, r0) : null;
-        const saved = await saveItem('payments', { date: todayStr(), type: 'customer', kind: 'giao', orderNo: o.no, partnerId: cus ? String(cus.id) : '', partnerName: o.customer.name,
+        const saved = await saveItem('payments', { date: todayStr(), type: 'customer', kind: 'giao', orderNo: o.no, ...uidOf(g.key), partnerId: cus ? String(cus.id) : '', partnerName: o.customer.name,
             amount: amt, bankAmount: g.method === 'bank' ? amt : 0, warehouseId: r0 ? String(r0.warehouseId || '') : '', debtStaffId: 'none',
             retQty: rets.length ? JSON.stringify(rets.map(x => ({ r: x.r, q: x.q }))) : '',
             notes: (g.notes ? g.notes + ' · ' : '') + `${user.fullName || user.username} giao đơn ${o.no}` + (rets.length ? ' · mang về ' + retText(rets) : '') });
@@ -7534,6 +7616,7 @@ function App() {
             cfgCard('cfgStatus', 'fa-circle-info text-sky-600', 'Trạng Thái', h('span', { className: 'text-[11px] font-semibold text-slate-400 whitespace-nowrap' }, APP_BUILD),
                 h('div', { className: 'space-y-2 text-sm text-slate-600' },
                     h('p', null, 'Đồng bộ lần cuối: ', h('b', null, lastSync || '-')),
+                    histErr ? h('p', { className: 'p-2.5 rounded-xl bg-rose-50 text-rose-700 font-semibold' }, `Có lần sửa / xóa không ghi được vào trang Lịch sử sửa xóa (gần nhất: ${histErr}). Số liệu vẫn đúng, chỉ thiếu dòng lịch sử.`) : null,
                     h('p', null, 'Phiên bản: ', h('b', null, APP_BUILD))))
         );
     };
