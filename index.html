@@ -1460,9 +1460,9 @@ function LogoMark({ size = 40 }) {
 const DEMO_MODE = false;
 const TEST_BUILD = false;
 const EGGS_PER_DAY = 300;
-const APP_BUILD = 'bh-1.13'; // số bản hiện trong Cấu Hình — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const APP_BUILD = 'bh-1.14'; // số bản hiện trong Cấu Hình — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
 const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
-const APP_API = 'bh-1.13'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
+const APP_API = 'bh-1.14'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
 // Mọi màu của app đi qua biến CSS --color-*. Mỗi bộ màu gồm 4 nhóm, mỗi nhóm sinh thang 50…950 từ 1 màu gốc:
@@ -2523,48 +2523,133 @@ function validateRemove(db, col, target, user, opt) {
 // Sửa trùng: phiếu đã bị máy khác sửa sau lần tải gần nhất (base = updatedAt app đang có)
 const CONTENT_SKIP = ['updatedAt', 'updatedBy', 'createdAt', 'createdBy', 'status', 'approvedBy', 'approvedAt', 'rejectReason'];
 const sameContent = (cur, item) => Object.keys(item).every(k => k.charAt(0) === '_' || CONTENT_SKIP.includes(k) || String(cur[k] == null ? '' : cur[k]) === String(item[k] == null ? '' : (typeof item[k] === 'object' ? JSON.stringify(item[k]) : item[k])));
-// Kiểm tra file nhập hàng loạt (khôi phục sao lưu): errors = không ghi được; warnings = vẫn ghi được nhưng nên xem lại
-function bulkCheck(data, cur, lockDate) {
-    const errors = [], warnings = [], summary = {};
-    COLLECTION_KEYS.forEach(c => {
-        const inc = data && data[c]; if (inc == null) return;
-        if (!Array.isArray(inc)) { errors.push(`${COLLECTION_LABEL[c]}: không phải danh sách`); return; }
-        if (!inc.length) return;
-        const have = new Set((cur[c] || []).map(x => String(x.id))), seen = new Set(); let added = 0, updated = 0, locked = 0;
-        inc.forEach((it, n) => {
-            const at = `${COLLECTION_LABEL[c]} dòng ${n + 1}`;
-            if (!it || typeof it !== 'object' || Array.isArray(it)) { errors.push(at + ': không hợp lệ'); return; }
-            const id = it.id == null || it.id === '' ? '' : String(it.id);
-            if (id && seen.has(id)) errors.push(`${at}: trùng mã ${id}`);
-            if (id) seen.add(id);
-            if (id && have.has(id)) updated++; else added++;
-            for (const k of Object.keys(it)) { const v = it[k]; if (typeof v === 'string' && v.length > MAX_CELL) errors.push(`${at}: ô "${k}" quá dài`); }
-            if (it.date != null && it.date !== '' && !/^\d{4}-\d{2}-\d{2}/.test(String(it.date))) errors.push(`${at}: ngày "${it.date}" không đúng dạng năm-tháng-ngày`);
-            if (c === 'records') {
-                if (!REC_TYPES[it.type]) errors.push(`${at}: loại phiếu "${it.type || ''}" không hợp lệ`);
-                const q = toInt(it.quantity); if (q === null || q < 0) errors.push(`${at}: số lượng phải là số nguyên không âm`);
-                if (['price', 'totalPrice', 'paidAmount', 'discount'].some(k => it[k] != null && it[k] !== '' && !(Number(it[k]) >= 0))) errors.push(`${at}: giá / tiền không hợp lệ`);
-            }
-            if (MONEY_COLS.includes(c)) {
-                const a = toInt(it.amount), b = toInt(it.bankAmount);
-                const hoan = c === 'payments' && it.kind === 'hoan';
-                if (a === null || (hoan ? a >= 0 : a < 0)) errors.push(`${at}: số tiền phải là số nguyên không âm`);
-                else if (b === null || (hoan ? (b > 0 || b < a) : (b < 0 || b > a))) errors.push(`${at}: phần chuyển khoản phải từ 0 đến số tiền`);
-            }
-            if ((STATUS_COLS.includes(c) || c === 'cashflows') && isLocked(lockDate, it.date)) locked++;
-        });
-        summary[c] = { added, updated };
-        if (locked) warnings.push(`${COLLECTION_LABEL[c]}: ${locked} chứng từ thuộc kỳ đã khóa sổ`);
+// Ngày lịch có thật, dạng năm-tháng-ngày (30/02 => sai)
+const realDate = d => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d || '')); if (!m) return false; const x = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])); return x.getUTCMonth() + 1 === +m[2] && x.getUTCDate() === +m[3]; };
+// Số dư thấp nhất theo ngày của từng loại hàng ở từng kho ('kho') và trên tay từng NV ('nv') — chỉ phiếu đã duyệt, đi 1 lượt
+function ledgerLows(records, L) {
+    const g = {}, end = {};
+    const add = (k, d, q) => { if (q) { (g[k] = g[k] || {})[d] = (g[k][d] || 0) + q; } };
+    (records || []).forEach(r => {
+        if (!isApproved(r)) return; const c = idOf(recCat(L, r)); if (!c) return;
+        const d = String(r.date || ''), w = whOf(r);
+        if (r.type === 'chuyenkho') { const q = num(r.quantity); add('kho|' + c + '|' + w, d, -q); add('kho|' + c + '|' + String(r.toWarehouseId || ''), d, q); }
+        else add('kho|' + c + '|' + w, d, deltaFor(r, 'kho', w));
+        if (STAFF_TYPES.includes(r.type)) add('nv|' + c + '|' + w + '|' + (idOf(recStaff(L, r)) || String(r.staffId || '')), d, deltaFor(r, 'staff', w));
     });
-    // Đối soát: sau khi nhập, tồn kho không được âm
-    try {
-        const merged = {};
-        COLLECTION_KEYS.forEach(c => { const m = new Map((cur[c] || []).map(x => [String(x.id), x])); (data && Array.isArray(data[c]) ? data[c] : []).forEach(x => { if (x && x.id != null && x.id !== '') m.set(String(x.id), x); }); merged[c] = [...m.values()]; });
-        const rs = runningStock(merged.records.map(r => normalizeItem('records', r)), buildLinks(merged));
-        const neg = Object.values(rs).filter(x => x.bal < 0 || (x.to && x.toBal < 0)).length;
-        if (neg) warnings.push(`Sau khi nhập có ${neg} phiếu làm tồn kho bị âm — hãy kiểm tra lại sau khi nhập`);
-    } catch (e) { }
-    return { errors, warnings, summary };
+    const low = {};
+    Object.keys(g).forEach(k => { let b = 0, min = 0, at = ''; Object.keys(g[k]).sort().forEach(d => { b += g[k][d]; if (b < min) { min = b; at = d; } }); low[k] = { min, at }; end[k] = b; });
+    return { low, end };
+}
+/* Kiểm tra file nhập hàng loạt (khôi phục sao lưu): gộp file với sổ đang có rồi xét như 1 sổ hoàn chỉnh.
+   errors   = dữ liệu hỏng, không bao giờ ghi.
+   blocks   = trái quy tắc sổ (âm kho, kỳ đã khóa, công nợ, thiếu danh mục…): chặn; chỉ chế độ "Phục hồi đặc biệt" mới ghi.
+   warnings = nên xem lại.   rows = dòng đã chuẩn hóa cần ghi (dòng giống hệt sổ đang có thì bỏ qua). */
+function bulkCheck(data, cur, lockDate) {
+    const errors = [], blocks = [], warnings = [], summary = {}, rows = {}, merged = {}, isNew = {};
+    const same = (a, b) => sameContent(a, b) && sameContent(b, a) && statusOf(a) === statusOf(b);
+    COLLECTION_KEYS.forEach(c => {
+        const inc = data && data[c], old = new Map((cur[c] || []).map(x => [String(x.id), x])), m = new Map(old); isNew[c] = []; rows[c] = [];
+        if (inc != null && !Array.isArray(inc)) errors.push(`${COLLECTION_LABEL[c]}: không phải danh sách`);
+        else if (inc && inc.length) {
+            const seen = new Set(); let added = 0, updated = 0, kept = 0;
+            inc.forEach((raw, n) => {
+                const at = `${COLLECTION_LABEL[c]} dòng ${n + 1}`, bad = t => errors.push(at + ': ' + t);
+                if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { bad('không hợp lệ'); return; }
+                const it = {}; Object.keys(raw).forEach(k => { if (k.charAt(0) !== '_') it[k] = raw[k]; });
+                const id = it.id == null || it.id === '' ? '' : String(it.id);
+                if (id && seen.has(id)) bad(`trùng mã ${id}`);
+                if (id) { seen.add(id); it.id = id; }
+                for (const k of Object.keys(it)) { const v = it[k]; if (typeof v === 'string' && v.length > MAX_CELL) bad(`ô "${k}" quá dài`); }
+                const led = STATUS_COLS.includes(c) || c === 'cashflows';
+                if (typeof it.date === 'string' && /^\d{4}-\d{2}-\d{2}[T ]/.test(it.date)) it.date = it.date.slice(0, 10); // bỏ phần giờ: ngày có giờ sẽ lọt qua kiểm tra khóa sổ
+                if (led ? !realDate(it.date) : (it.date != null && it.date !== '' && !realDate(it.date))) bad(`ngày "${it.date == null ? '' : it.date}" không có thật hoặc không đúng dạng năm-tháng-ngày`);
+                if (STATUS_COLS.includes(c) && it.status != null && it.status !== '' && !['pending', 'approved', 'rejected'].includes(it.status)) bad(`trạng thái "${it.status}" không hợp lệ`);
+                if (c === 'records') {
+                    if (!REC_TYPES[it.type]) bad(`loại phiếu "${it.type || ''}" không hợp lệ`);
+                    const q = toInt(it.quantity); if (q === null || q < 0) bad('số lượng phải là số nguyên không âm'); else it.quantity = q;
+                    if (['price', 'totalPrice', 'paidAmount', 'discount'].some(k => it[k] != null && it[k] !== '' && !(Number(it[k]) >= 0))) bad('giá / tiền không hợp lệ');
+                }
+                if (MONEY_COLS.includes(c)) {
+                    const a = toInt(it.amount), b = toInt(it.bankAmount);
+                    const hoan = c === 'payments' && it.kind === 'hoan';
+                    if (a === null || (hoan ? a >= 0 : a < 0)) bad('số tiền phải là số nguyên không âm');
+                    else if (b === null || (hoan ? (b > 0 || b < a) : (b < 0 || b > a))) bad('phần chuyển khoản phải từ 0 đến số tiền');
+                }
+                if (c === 'cashflows' && it.flowType !== 'in' && it.flowType !== 'out') bad('loại thu / chi không hợp lệ');
+                const o = id ? old.get(id) : null;
+                if (o && same(o, it)) { kept++; return; }
+                if (o) updated++; else added++;
+                if (led && lockDate && (isLocked(lockDate, it.date) || (o && isLocked(lockDate, o.date)))) blocks.push(`${at}: thuộc kỳ đã khóa sổ (đến hết ${fmtDayVN2(lockDate)})`);
+                m.set(id || 'mới ' + n, it); rows[c].push(it); isNew[c].push([it, o, at]);
+            });
+            summary[c] = { added, updated, kept };
+        }
+        merged[c] = [...m.values()];
+    });
+    if (errors.length) return { errors, blocks, warnings, summary, rows: {} };
+    const L = buildLinks(merged), L0 = buildLinks(cur), R = merged.records.map(r => normalizeItem('records', r)), R0 = (cur.records || []).map(r => normalizeItem('records', r));
+    const P = merged.payments.map(p => normalizeItem('payments', p)), P0 = (cur.payments || []).map(p => normalizeItem('payments', p));
+    // --- danh mục: trùng tên / mã, tên đăng nhập ---
+    const names = {}; const key = (c, x) => (c === 'categories' ? String(x.code || '') : c === 'warehouses' ? whLabel(x) : String(x.name || '')).trim().toLowerCase();
+    Object.keys(MASTER_TEXT).concat('warehouses', 'categories').forEach(c => { if (names[c] || !merged[c]) return; const n = names[c] = {}; merged[c].forEach(x => { const k = key(c, x); n[k] = (n[k] || 0) + 1; });
+        isNew[c].forEach(([x, , at]) => { const k = key(c, x); if (!k) errors.push(`${at}: thiếu ${c === 'categories' ? 'mã' : 'tên'}`); else if (n[k] > 1) blocks.push(`${at}: ${c === 'categories' ? 'mã' : 'tên'} "${k}" bị trùng`); }); });
+    const un = {}; merged.staffs.forEach(x => { const u = String(x.username || '').trim().toLowerCase(); if (u) un[u] = (un[u] || 0) + 1; });
+    isNew.staffs.forEach(([x, , at]) => { const u = String(x.username || '').trim().toLowerCase(); if (u && (u === 'admin' || un[u] > 1 || !/^[a-z0-9._-]{2,30}$/.test(u))) errors.push(`${at}: tên đăng nhập "${u}" không hợp lệ hoặc bị trùng`); });
+    if (merged.warehouses.length && !L.wh.byId[DEFAULT_WH]) errors.push('Kho: thiếu kho gốc (mã 1)');
+    else if (merged.warehouses.length && !whOn(L.wh.byId[DEFAULT_WH])) errors.push('Kho: kho gốc không ngừng dùng được');
+    // --- phiếu kho ---
+    const byId = new Map(R.map(r => [String(r.id), r])), orders = {}, uids = {};
+    R.forEach(r => { if (r.type === 'xuat' && r.orderNo) { const o = String(r.orderNo); orders[o] = 1; (uids[o] = uids[o] || new Set()).add(String(r.orderUid || '')); } });
+    const back = {}; R.forEach(r => { if (r.type === 'trahang' && isLive(r)) back[r.retLineId] = (back[r.retLineId] || 0) + num(r.quantity); });
+    const whBad = w => w && !L.wh.byId[String(w)];
+    isNew.records.forEach(([r, , at]) => {
+        const q = num(r.quantity);
+        if (whBad(r.warehouseId)) errors.push(`${at}: kho "${r.warehouseId}" không có trong danh mục`);
+        if (r.type === 'chuyenkho') {
+            if (!r.toWarehouseId || whBad(r.toWarehouseId)) errors.push(`${at}: kho đến "${r.toWarehouseId || ''}" không có trong danh mục`);
+            else if (String(r.toWarehouseId) === whOf(r)) errors.push(`${at}: kho đi và kho đến phải khác nhau`);
+        }
+        if (q > 0 && !recCat(L, r)) blocks.push(`${at}: loại hàng "${r.itemType || r.categoryId || ''}" không có trong danh mục`);
+        if (q === 0 && !(r.type === 'nopve' && num(r.paidAmount) > 0)) blocks.push(`${at}: số lượng bằng 0`);
+        if (partnerKind(r) && (r.partnerId || !IGNORE_TEXT.includes(r.partner || '')) && !recPartner(L, r)) blocks.push(`${at}: đối tác "${r.partner || r.partnerId}" không có trong danh mục`);
+        if (STAFF_TYPES.includes(r.type) && !recStaff(L, r)) blocks.push(`${at}: nhân viên "${r.staff || r.staffId || ''}" không có trong danh mục`);
+        ['shipperId', 'holdBy'].forEach(k => { if (r[k] && !L.staff.byId[String(r[k])]) blocks.push(`${at}: nhân viên mã "${r[k]}" không có trong danh mục`); });
+        if (!['xuatnv', 'nopve', 'chuyenkho'].includes(r.type)) {
+            const t = Math.max(0, q * num(r.price) - (r.type === 'xuat' || r.type === 'trahang' ? num(r.discount) : 0));
+            if (r.totalPrice == null || r.totalPrice === '') r.totalPrice = t; else if (Math.abs(num(r.totalPrice) - t) > 1) blocks.push(`${at}: thành tiền ${fmt(r.totalPrice)} đ không khớp số lượng × giá (${fmt(t)} đ)`);
+        }
+        if (r.type === 'trahang') {
+            const ln = byId.get(String(r.retLineId || ''));
+            if (!ln || ln.type !== 'xuat') errors.push(`${at}: phiếu trả hàng không có đơn gốc`);
+            else if (String(r.date) < String(ln.date)) blocks.push(`${at}: ngày trả hàng trước ngày bán`);
+        }
+        if (r.type === 'xuat' && r.orderNo && uids[String(r.orderNo)].size > 1) blocks.push(`${at}: số đơn ${r.orderNo} đang dùng cho 2 đơn khác nhau`);
+    });
+    Object.keys(back).forEach(id => { const ln = byId.get(id), o0 = R0.find(x => String(x.id) === id); if (!ln || back[id] <= num(ln.quantity)) return;
+        if (o0 && slipQtyOf(R0, id) - num(o0.quantity) >= back[id] - num(ln.quantity)) return; // sổ đang có đã lệch sẵn như vậy
+        errors.push(`Đơn ${ln.orderNo || ln.ticketNo || id}: số hàng trả ${fmt(back[id])} quả vượt số đã bán ${fmt(ln.quantity)} quả`); });
+    // --- thanh toán, thu chi ---
+    isNew.payments.forEach(([p, , at]) => {
+        if (p.type !== 'customer' && p.type !== 'supplier') { errors.push(`${at}: loại thanh toán "${p.type || ''}" không hợp lệ`); return; }
+        if (!(p.kind === 'giao' && !p.partnerId) && !payPartner(L, p)) blocks.push(`${at}: đối tác "${p.partnerName || p.partnerId || ''}" không có trong danh mục`);
+        if (p.orderNo && !orders[String(p.orderNo)]) blocks.push(`${at}: đơn ${p.orderNo} không tồn tại`);
+        if (p.nhapId && (byId.get(String(p.nhapId)) || {}).type !== 'nhap') blocks.push(`${at}: phiếu nhập ${p.nhapId} không tồn tại`);
+        ['staffId', 'collectorId', 'debtStaffId'].forEach(k => { if (p[k] && p[k] !== 'none' && !L.staff.byId[String(p[k])]) blocks.push(`${at}: nhân viên mã "${p[k]}" không có trong danh mục`); });
+        if (p.kind === 'hoan' && statusOf(p) === 'approved') { const e = refundError(R, P, L, p); if (e) blocks.push(`${at}: hoàn tiền — ${e}`); }
+    });
+    isNew.expenses.forEach(([x, , at]) => { if (whBad(x.warehouseId)) errors.push(`${at}: kho "${x.warehouseId}" không có trong danh mục`); if (x.collectorId && !L.staff.byId[String(x.collectorId)]) blocks.push(`${at}: nhân viên mã "${x.collectorId}" không có trong danh mục`); });
+    isNew.cashflows.forEach(([x, , at]) => { if (x.kind === 'nvnop' && !L.staff.byId[String(x.nvId || '')]) blocks.push(`${at}: nhân viên nộp tiền không có trong danh mục`); });
+    // --- số dư sau khi nhập: chỉ báo chỗ bị âm THÊM so với sổ đang có ---
+    const A = ledgerLows(R, L), B = ledgerLows(R0, L0);
+    Object.keys(A.low).forEach(k => { const a = A.low[k], b = B.low[k] || { min: 0 }; if (a.min >= 0 || a.min >= b.min) return;
+        const [sc, c, w, s] = k.split('|'); blocks.push(`${sc === 'kho' ? whName(L, w) : 'Hàng NV ' + ((L.staff.byId[s] || {}).name || s) + ' giữ'} · ${catLabelOf(L.cat.byId[c])} bị thiếu ${dayText(-a.min)} vào ngày ${fmtDayVN2(a.at)}`); });
+    merged.warehouses.filter(w => !whOn(w)).forEach(w => { const k = Object.keys(A.end).find(x => x.startsWith('kho|') && x.split('|')[2] === String(w.id) && A.end[x] !== 0 && A.end[x] !== (B.end[x] || 0)); if (k) blocks.push(`${whLabel(w)} đã ngừng dùng nhưng còn ${dayText(A.end[k])} ${catLabelOf(L.cat.byId[k.split('|')[1]])}`); });
+    merged.staffs.forEach(s => { const a = cashStaff(R, P, L, s.id, null, false); if (a < 0 && a < cashStaff(R0, P0, L0, s.id, null, false)) blocks.push(`Tiền NV ${s.name} đang giữ bị âm ${fmt(-a)} đ`); });
+    const owe = (rs, ps, l) => { const o = {}, add = (s, c, v) => { if (s && c) o[s + '|' + c] = (o[s + '|' + c] || 0) + v; };
+        rs.forEach(r => { if (r.type === 'giaokhach' && isLive(r)) add(idOf(recStaff(l, r)), idOf(recPartner(l, r)), num(r.totalPrice) - num(r.paidAmount)); });
+        ps.forEach(p => { if (p.type === 'customer' && isLive(p)) add(debtStaffOf(p), idOf(payPartner(l, p)), -num(p.amount)); }); return o; };
+    if (isNew.payments.length || isNew.records.length) { const o1 = owe(R, P, L), o0 = owe(R0, P0, L0); Object.keys(o1).forEach(k => { if (o1[k] < 0 && o1[k] < (o0[k] || 0)) { const [s, c] = k.split('|'); blocks.push(`Thu nợ của ${(L.cus.byId[c] || {}).name || c} (NV ${(L.staff.byId[s] || {}).name || s}) nhiều hơn số nợ ${fmt(-o1[k])} đ`); } }); }
+    return { errors, blocks, warnings, summary, rows: errors.length ? {} : rows };
 }
 /*@RULES-END*/
 
@@ -2768,6 +2853,7 @@ async function localApi(action, p, token) {
         }
         case 'remove': {
             const target = (db[p.collection] || []).find(x => String(x.id) === String(p.id));
+            if (target && p.at !== undefined && p.at !== null && String(target.updatedAt || '') !== String(p.at)) throw apiError(`Phiếu này vừa được ${target.updatedBy || 'người khác'} sửa nên chưa xóa — hãy xem lại rồi xóa nếu vẫn cần.`, 'CONFLICT');
             { const err = validateRemove(db, p.collection, target, user, { lockDate: (db.meta || {}).lockDate || '' }); if (err) throw apiError(err); }
             if (!canRemove(user, p.collection, target)) throw apiError('Bạn không có quyền xóa dữ liệu này (phiếu đã duyệt chỉ quản trị viên được xóa)', 'PERM');
             if (p.collection === 'users' && String(p.id) === String(me.id)) throw apiError('Không thể xóa tài khoản đang đăng nhập');
@@ -2811,13 +2897,14 @@ async function localApi(action, p, token) {
         case 'bulkImport': {
             if (!canDelete(user)) throw apiError('Chỉ quản trị viên được nhập dữ liệu hàng loạt', 'PERM');
             const chk = bulkCheck(p.data || {}, db, (db.meta || {}).lockDate || '');
-            if (p.dryRun) return { dryRun: true, summary: chk.summary, errors: chk.errors.slice(0, 20), errorCount: chk.errors.length, warnings: chk.warnings.slice(0, 20) };
+            if (p.dryRun) return { dryRun: true, hash: 'local', ver: 'local', summary: chk.summary, errors: chk.errors.slice(0, 20), errorCount: chk.errors.length, blocks: chk.blocks.slice(0, 20), blockCount: chk.blocks.length, warnings: chk.warnings.slice(0, 20) };
+            if (chk.blocks.length && !p.restore) throw apiError(`File có ${chk.blocks.length} chỗ trái quy tắc sổ, chưa ghi gì. Ví dụ: ${chk.blocks.slice(0, 3).join(' · ')}`);
             if (chk.errors.length) throw apiError(`File có ${chk.errors.length} dòng không hợp lệ, chưa ghi gì. Ví dụ: ${chk.errors.slice(0, 3).join(' · ')}`);
             const summary = {};
             COLLECTION_KEYS.forEach(k => {
-                if (!Array.isArray(p.data[k]) || !p.data[k].length) return;
+                if (!chk.summary[k]) return;
                 let added = 0, updated = 0;
-                p.data[k].forEach(it => {
+                (chk.rows[k] || []).forEach(it => {
                     const rec = { ...it, id: String(it.id || newId()), createdBy: it.createdBy || user.username, createdAt: it.createdAt || now };
                     const i = (db[k] || []).findIndex(x => String(x.id) === rec.id);
                     if (i >= 0) { db[k][i] = rec; updated++; } else { (db[k] = db[k] || []).push(rec); added++; }
@@ -3327,6 +3414,7 @@ function App() {
     /* ---------- HÀNG CHỜ ĐỒNG BỘ (khi dùng Google Sheet) ----------
        Lưu phiếu => hiện ngay trên app + vào hàng chờ; app tự gửi nền và GỘP nhiều thao tác vào 1 lần gửi.
        Hàng chờ lưu trên máy (localStorage) theo từng tài khoản: mất mạng / đóng tab vẫn không mất, mở lại sẽ gửi tiếp. */
+    const verOf = x => x ? (x._base !== undefined ? x._base : String(x.updatedAt || '')) : undefined; // phiên bản phiếu đang xem (updatedAt trên máy chủ)
     const QUEUE_COLS = ['records', 'payments', 'expenses', 'cashflows', 'categories', 'suppliers', 'customers', 'staffs', 'warehouses'];
     const outboxKey = session && session.user ? `bh_outbox::${apiUrl}::${session.user.username}` : '';
     const [outbox, setOutboxState] = useState([]);
@@ -3369,7 +3457,8 @@ function App() {
     useEffect(() => {
         let dead = false;
         // Nhóm thao tác chưa xếp xong lúc app bị tắt (còn dấu "open") => bỏ: nghiệp vụ đó chưa hoàn tất, chưa từng gửi
-        const clean = l => (Array.isArray(l) ? l : []).filter(o => o && o.qid && !o.open);
+        const clean = l => (Array.isArray(l) ? l : []).filter(o => o && o.qid && !o.open)
+            .map(o => { if (o.queuedAt) return o; const { at, ...x } = o; return { ...x, queuedAt: at || new Date().toISOString(), sent: 1 }; }); // hàng chờ của bản trước bh-1.14 ("at" lúc đó là giờ xếp hàng, không phải phiên bản phiếu)
         const raw = outboxKey ? (lsJson(outboxKey) || []) : [], at = Number(lsGet(outboxKey + '::at') || 0), saved = clean(raw);
         outboxRef.current = saved; setOutboxState(saved);
         if (saved.length !== (Array.isArray(raw) ? raw.length : 0)) setOutbox(saved);
@@ -3489,9 +3578,10 @@ function App() {
         return () => { document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', writeCache); };
     }, [cacheKey]);
 
+    const newQid = () => newId() + Math.random().toString(36).slice(2, 6);
     const queueOp = op => {
         // Thao tác trong nhóm mang dấu "open" cho tới khi cả nhóm xếp xong (runGroup) — chưa xong thì không bao giờ được gửi
-        setOutbox([...outboxRef.current, { qid: newId() + Math.random().toString(36).slice(2, 6), at: new Date().toISOString(), ...op, ...(op.grp ? { open: 1 } : {}) }]);
+        setOutbox([...outboxRef.current, { qid: newQid(), queuedAt: new Date().toISOString(), ...op, ...(op.grp ? { open: 1 } : {}) }]);
         if (op.grp) return; // trong nhóm: gửi khi cả nhóm đã xếp xong (runGroup)
         clearTimeout(retryTimer.current);
         retryTimer.current = setTimeout(() => flush(), 400); // chờ 0,4 giây để gom các phiếu nhập liên tiếp
@@ -3499,7 +3589,7 @@ function App() {
 
     // Gửi 1 đợt thao tác bằng 1 lần gọi "batch" (máy chủ ghi nguyên nhóm). Máy chủ bản cũ: KHÔNG gửi từng thao tác (sẽ phá nhóm) — giữ hàng chờ, báo cập nhật Code.gs.
     const sendOps = async batch => {
-        const ops = batch.map(({ local, patch, error, at, isNew, open, conflict, ...op }) => op);
+        const ops = batch.map(({ local, patch, error, at, queuedAt, sent, isNew, open, conflict, ...op }) => op.action === 'remove' ? { ...op, at } : op);
         if (!(await checkServer())) throw Object.assign(new Error(OLD_SERVER_MSG), { code: 'OLDSRV' });
         try {
             const resp = await remoteCall(apiUrl, 'batch', { ops }, session.token);
@@ -3522,6 +3612,8 @@ function App() {
         const batch = [];
         for (const o of ready) { const last = batch[batch.length - 1]; if (batch.length >= 20 && !(o.grp && last && last.grp === o.grp)) break; batch.push(o); }
         batch.forEach(o => inflight.current.add(o.qid));
+        // Đánh dấu đã gửi: lỡ mất phản hồi thì máy chủ có thể đã ghi rồi => không được sửa nội dung thao tác này nữa (sửa tiếp thành thao tác mới)
+        setOutbox(outboxRef.current.map(o => inflight.current.has(o.qid) && !o.sent ? { ...o, sent: 1 } : o));
         let again = false;
         try {
             const results = await sendOps(batch);
@@ -3538,21 +3630,24 @@ function App() {
                 const r = byQ[o.qid]; if (!r) return;
                 const ok = o.grp ? !grpFail.has(o.grp) : (r.ok || (o.action === 'remove' && /Không tìm thấy/.test(r.error || '')));
                 const conflict = !ok && (o.grp ? grpConflict.has(o.grp) : r.code === 'CONFLICT');
+                const delOnly = conflict && (o.grp ? batch.filter(y => y.grp === o.grp).every(y => y.action === 'remove') : o.action === 'remove');
                 if (ok) {
                     list = list.filter(x => x.qid !== o.qid);
                     if (o.action === 'save' && r.item) { updates.push({ col: o.collection, item: r.item });
                         if (o.collection === 'records' && o.item && o.item.orderNo && r.item.orderNo && String(r.item.orderNo) !== String(o.item.orderNo)) renamed.push([o.item.orderNo, r.item.orderNo]); }
                     if (o.action === 'review') (r.results || []).forEach(x => x.ok ? updates.push({ col: x.collection, item: x.item }) : (x.code === 'CONFLICT' ? conflicts : reviewErrors).push(x.error));
-                } else if (conflict && (o.action === 'review' || (o.grp && batch.some(y => y.grp === o.grp && y.action === 'review')))) { list = list.filter(x => x.qid !== o.qid); if (r.code === 'CONFLICT') conflicts.push(r.error); } // duyệt phiếu vừa bị sửa: bỏ lệnh duyệt, tải bản mới để xem lại
-                else if (conflict) { list = list.map(x => x.qid === o.qid ? { ...x, error: 'Sửa trùng: ' + (r.code === 'CONFLICT' ? r.error : String(r.error || '').replace(/^Đã hủy cả nhóm thao tác vì: /, '')), conflict: 1 } : x); if (r.code === 'CONFLICT') conflicts.push(r.error); } // sửa trùng: GIỮ bản bạn sửa để chọn Ghi đè hoặc Bỏ
-                else { if (r.code === 'OLDAPP') oldApp = r.error; list = list.map(x => x.qid === o.qid ? { ...x, error: r.error || 'Lỗi không rõ' } : x); }
+                } else if (conflict && (delOnly || o.action === 'review' || (o.grp && batch.some(y => y.grp === o.grp && y.action === 'review')))) { list = list.filter(x => x.qid !== o.qid); if (r.code === 'CONFLICT') conflicts.push(r.error); } // duyệt / xóa phiếu vừa bị sửa: bỏ lệnh đó, tải bản mới để xem lại
+                else if (conflict) { list = list.map(x => x.qid === o.qid ? { ...x, qid: newQid(), sent: 0, error: 'Sửa trùng: ' + (r.code === 'CONFLICT' ? r.error : String(r.error || '').replace(/^Đã hủy cả nhóm thao tác vì: /, '')), conflict: 1 } : x); if (r.code === 'CONFLICT') conflicts.push(r.error); } // sửa trùng: GIỮ bản bạn sửa để chọn Ghi đè hoặc Bỏ
+                else { if (r.code === 'OLDAPP') oldApp = r.error; list = list.map(x => x.qid === o.qid ? { ...x, qid: newQid(), sent: 0, error: r.error || 'Lỗi không rõ' } : x); }
             });
             // Thao tác còn chờ của phiếu vừa ghi: sửa tiếp trên bản mới này (không bị báo sửa trùng với chính mình)
             const newAt = {}; updates.forEach(u => { newAt[u.col + ':' + u.item.id] = String(u.item.updatedAt || ''); });
             list = list.map(x => { const k = x.action === 'save' && x.collection + ':' + x.local.id; return k && newAt[k] !== undefined && !inflight.current.has(x.qid) && x.item && x.item._base !== undefined
-                ? { ...x, item: { ...x.item, _base: newAt[k] }, local: { ...x.local, _base: newAt[k] } } : x; });
+                ? { ...x, item: { ...x.item, _base: newAt[k] }, local: { ...x.local, _base: newAt[k] } }
+                : x.action === 'remove' && newAt[x.collection + ':' + x.id] !== undefined && !inflight.current.has(x.qid) ? { ...x, at: newAt[x.collection + ':' + x.id] } : x; });
             setOutbox(list);
             if (conflicts.length) { showToast(conflicts[0] + (list.some(x => x.conflict && x.error) ? ' Bản bạn sửa vẫn được giữ trong "Hàng chờ gửi đi" (Ghi đè hoặc Bỏ).' : ''), 'error'); setTimeout(() => loadAll(true, true), 100); }
+            if (results.some(x => x.replay)) setTimeout(() => loadAll(true, true), 100); // thao tác đã ghi từ lần gửi trước: phiếu có thể đã được sửa tiếp, lấy bản mới nhất
             if (oldApp) showToast(oldApp, 'error');
             renamed.filter((x, i, a) => a.findIndex(y => y[0] === x[0]) === i).forEach(([a, b2]) => showToast(`Số đơn ${a} đã có đơn khác dùng — đơn của bạn được đổi thành ${b2}`));
             // Còn thao tác lưu mới hơn cho cùng phiếu trong hàng chờ => giữ bản trên máy
@@ -3649,7 +3744,7 @@ function App() {
             setDb(prev => ({ ...prev, [col]: upsertArr(prev[col], { ...local, _sync: 'pending' }) }));
             liveDb.current = { ...D, [col]: upsertArr(D[col], { ...local, _sync: 'pending' }) };
             // Sửa lại phiếu còn nằm trong hàng chờ (chưa gửi) => thay luôn thao tác cũ
-            const stale = outboxRef.current.find(o => o.action === 'save' && o.collection === col && String(o.local.id) === rec.id && !inflight.current.has(o.qid) && (o.grp || '') === grp);
+            const stale = outboxRef.current.find(o => o.action === 'save' && o.collection === col && String(o.local.id) === rec.id && !inflight.current.has(o.qid) && !o.sent && (o.grp || '') === grp);
             if (stale) {
                 setOutbox(outboxRef.current.map(o => o.qid === stale.qid ? { ...o, item: { ...send, ...(o.item && o.item._base !== undefined ? { _base: o.item._base } : {}) }, local, error: '' } : o));
                 if (!grp) { clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), 400); }
@@ -3686,16 +3781,16 @@ function App() {
         if (isRemote && QUEUE_COLS.includes(col)) {
             const grp = grpRef.current ? grpRef.current.id : '';
             const mine = outboxRef.current.filter(o => o.action === 'save' && o.collection === col && String(o.local.id) === String(id));
-            const neverSent = mine.length && mine.some(o => o.isNew) && !mine.some(o => inflight.current.has(o.qid)) && mine.every(o => (o.grp || '') === grp);
+            const neverSent = mine.length && mine.some(o => o.isNew) && !mine.some(o => o.sent || inflight.current.has(o.qid)) && mine.every(o => (o.grp || '') === grp);
             if (neverSent) setOutbox(outboxRef.current.filter(o => !mine.includes(o))); // chưa lên Sheet => chỉ cần bỏ khỏi hàng chờ
-            else queueOp({ action: 'remove', collection: col, id: String(id), ...(grp ? { grp } : {}) });
+            else queueOp({ action: 'remove', collection: col, id: String(id), at: verOf(((liveDb.current || db)[col] || []).find(x => String(x.id) === String(id))), ...(grp ? { grp } : {}) });
             setDb(prev => ({ ...prev, [col]: (prev[col] || []).filter(x => String(x.id) !== String(id)) }));
             if (!silent) showToast('Đã xóa!');
             return true;
         }
         setBusy(true);
         try {
-            await api('remove', { collection: col, id });
+            await api('remove', { collection: col, id, at: verOf((db[col] || []).find(x => String(x.id) === String(id))) });
             setDb(prev => ({ ...prev, [col]: (prev[col] || []).filter(x => String(x.id) !== String(id)) }));
             showToast('Đã xóa thành công!');
             return true;
@@ -3705,17 +3800,27 @@ function App() {
 
     // Bảng lỗi đồng bộ: thử lại hoặc bỏ thao tác
     const sameGrp = (o, qid) => { const t = outboxRef.current.find(x => x.qid === qid); return !!t && (o.qid === qid || (!!t.grp && o.grp === t.grp)); };
+    // Chỗ khác nhau giữa bản trên máy chủ và bản mình sửa (hiện trước khi Ghi đè)
+    const DIFF_LABEL = { date: 'Ngày', orderNo: 'Số đơn', itemType: 'Loại hàng', quantity: 'Số quả', price: 'Đơn giá', discount: 'Giảm giá', totalPrice: 'Thành tiền', amount: 'Số tiền', bankAmount: 'Chuyển khoản', partner: 'Đối tác', partnerName: 'Đối tác', party: 'Đối tác', payee: 'Người nhận', category: 'Khoản mục', name: 'Tên', phone: 'Điện thoại', address: 'Địa chỉ', username: 'Tên đăng nhập', whName: 'Tên kho', active: 'Đang dùng', notes: 'Ghi chú' };
+    const conflictDiff = (o, y) => {
+        const x = o.local || {}, who = `${COLLECTION_LABEL[o.collection] || 'Phiếu'} ${x.ticketNo || x.name || (y && (y.ticketNo || y.name)) || ''}`.trim();
+        if (!y) return [`${who}: trên máy chủ đã bị xóa`];
+        if (o.action === 'remove') return [`${who}: bạn xóa, người khác vừa sửa`];
+        const v = (k, a) => a == null || a === '' ? '(trống)' : ['quantity', 'price', 'discount', 'totalPrice', 'amount', 'bankAmount'].includes(k) ? fmt(num(a)) : k === 'date' ? fmtDayVN(a) : k === 'active' ? (String(a) === 'false' ? 'không' : 'có') : String(a).slice(0, 60);
+        return Object.keys(DIFF_LABEL).filter(k => v(k, y[k]) !== v(k, x[k]) && !(k in { discount: 1, bankAmount: 1 } && num(y[k]) === num(x[k]))).map(k => `${DIFF_LABEL[k]}: ${v(k, y[k])} → ${v(k, x[k])}`);
+    };
     const retrySync = async qid => {
         const pick = o => !qid || sameGrp(o, qid);
         // Sửa trùng: "Ghi đè" = lấy phiên bản mới nhất trên Sheet làm gốc rồi gửi lại bản của bạn (ghi đè phần người khác vừa sửa)
         if (outboxRef.current.some(o => pick(o) && o.conflict && o.error)) {
-            if (!(await askConfirm('Phiếu này vừa được người khác sửa. Ghi đè bằng bản bạn sửa? Phần người khác vừa sửa sẽ mất.', 'Ghi đè'))) return;
             try { await loadAll(true, true); } catch (e) { }
-            const cur = srvData.current || {};
+            const cur = srvData.current || {}, srvOf = o => (cur[o.collection] || []).find(y => String(y.id) === String(o.action === 'remove' ? o.id : o.local.id));
+            const diff = outboxRef.current.filter(o => pick(o) && o.conflict).flatMap(o => conflictDiff(o, srvOf(o)));
+            if (!(await askConfirm('Phiếu này vừa được người khác sửa. Ghi đè bằng bản bạn sửa? Phần người khác vừa sửa sẽ mất.' + (diff.length ? '\n\nKhác nhau (trên máy chủ → bản của bạn):\n' + diff.slice(0, 8).join('\n') + (diff.length > 8 ? `\n… và ${diff.length - 8} chỗ khác` : '') : ''), 'Ghi đè'))) return;
             setOutbox(outboxRef.current.map(o => { if (!pick(o)) return o;
-                const { conflict, ...x } = o; x.error = '';
-                if (conflict && x.action === 'save' && x.item && x.item._base !== undefined) { const r = (cur[x.collection] || []).find(y => String(y.id) === String(x.local.id));
-                    const b = r ? String(r.updatedAt || '') : x.item._base; x.item = { ...x.item, _base: b }; x.local = { ...x.local, _base: b }; }
+                const { conflict, ...x } = o; x.error = ''; const y = conflict ? srvOf(x) : null;
+                if (y && x.action === 'save' && x.item) { const b = String(y.updatedAt || ''); x.item = { ...x.item, _base: b }; x.local = { ...x.local, _base: b }; }
+                if (y && x.action === 'remove') x.at = String(y.updatedAt || '');
                 return x; }));
         } else setOutbox(outboxRef.current.map(o => pick(o) ? { ...o, error: '' } : o));
         setTimeout(() => flush(), 50);
@@ -4635,11 +4740,13 @@ function App() {
         setBusy(false);
         if (!chk.dryRun) { showToast('Máy chủ trả lời lạ (không chạy thử được) — hãy kiểm tra Code.gs bh-1.9', 'error'); await loadAll(); return; }
         if (chk.errorCount) { showToast(`File có ${chk.errorCount} dòng không hợp lệ — chưa nhập gì. ${chk.errors.slice(0, 3).join(' · ')}`, 'error'); return; }
-        const sum = Object.keys(chk.summary || {}).map(k => `${COLLECTION_LABEL[k]}: thêm ${chk.summary[k].added}, ghi đè ${chk.summary[k].updated}`);
-        if (!(await askConfirm(`Nhập dữ liệu từ ${sourceName}?\n\n${sum.join('\n')}${chk.warnings && chk.warnings.length ? '\n\nLưu ý: ' + chk.warnings.join(' · ') : ''}\n\nBản ghi trùng mã (id) sẽ được ghi đè.${isRemote ? ' Trước khi ghi, các trang bị ghi đè được sao lưu thành trang "Sao lưu …".' : ''}`, 'Nhập dữ liệu'))) return;
+        const sum = Object.keys(chk.summary || {}).map(k => `${COLLECTION_LABEL[k]}: thêm ${chk.summary[k].added}, ghi đè ${chk.summary[k].updated}${chk.summary[k].kept ? `, giữ nguyên ${chk.summary[k].kept}` : ''}`);
+        const special = chk.blockCount > 0;
+        if (special && !(await askConfirm(`Chưa nhập gì. File có ${chk.blockCount} chỗ trái quy tắc sổ:\n\n${chk.blocks.slice(0, 6).map(x => '• ' + x).join('\n')}${chk.blockCount > 6 ? `\n• … và ${chk.blockCount - 6} chỗ khác` : ''}\n\nNên bấm Hủy rồi sửa file. Chỉ dùng "Phục hồi đặc biệt" khi bạn chắc chắn cần đưa lại sổ cũ đúng nguyên trạng: báo cáo có thể sai cho tới khi các chỗ trên được sửa.`, 'Phục hồi đặc biệt'))) return;
+        if (!(await askConfirm(`${special ? 'PHỤC HỒI ĐẶC BIỆT, bỏ qua ' + chk.blockCount + ' cảnh báo — xác nhận lần 2.\n\n' : ''}Nhập dữ liệu từ ${sourceName}?\n\n${sum.join('\n')}${chk.warnings && chk.warnings.length ? '\n\nLưu ý: ' + chk.warnings.join(' · ') : ''}\n\nBản ghi trùng mã (id) sẽ được ghi đè.${isRemote ? ' Trước khi ghi, các trang bị ghi đè được sao lưu thành trang "Sao lưu …".' : ''}`, 'Nhập dữ liệu'))) return;
         setBusy(true);
         try {
-            const res = await api('bulkImport', { data });
+            const res = await api('bulkImport', { data, hash: chk.hash, ver: chk.ver, ...(special ? { restore: true } : {}) });
             const s = Object.keys(res.summary || {}).map(k => `${COLLECTION_LABEL[k]} +${res.summary[k].added}/~${res.summary[k].updated}`).join(', ');
             const bad = Object.keys(res.summary || {}).filter(k => res.summary[k].ok === false);
             showToast(bad.length ? `Đã nhập nhưng số dòng không khớp ở: ${bad.map(k => COLLECTION_LABEL[k]).join(', ')} — hãy kiểm tra trang sao lưu` : 'Nhập dữ liệu xong: ' + s + (res.backups && res.backups.length ? ` · đã sao lưu ${res.backups.length} trang` : ''), bad.length ? 'error' : 'success');
@@ -4750,16 +4857,18 @@ function App() {
             .sort((p, q) => String(p.date).localeCompare(String(q.date)) || (p.type === 'nhap' ? 0 : 1) - (q.type === 'nhap' ? 0 : 1) || String(p.createdAt || p.id).localeCompare(String(q.createdAt || q.id)));
         // giá bình quân dự phòng: chỉ từ phiếu nhập tới hết kỳ báo cáo (không dùng giá nhập sau ngày báo cáo => số kỳ cũ không đổi khi nhập thêm)
         const allAvg = {}; list.filter(r => r.type === 'nhap').forEach(r => { const k = String(r.categoryId), x = allAvg[k] || (allAvg[k] = { q: 0, t: 0 }); x.q += num(r.quantity); x.t += num(r.totalPrice); });
+        // Lô có dấu "ao": hàng chuyển đi vượt số có ở kho đi (dữ liệu thiếu phiếu nhập). KHÔNG phải tồn thật: không tính vào giá trị tồn, chỉ tạm tính vốn khi bán ra.
         const lots = {}, last = {}, inP = d => !revStartDate || String(d) >= revStartDate, inW = w => RW == null || String(w) === RW;
         const lotQ = (k, w) => { const key = k + '|' + w; return lots[key] || (lots[key] = { a: [], i: 0, k, w }); }; // i = con trỏ lô cũ nhất còn hàng (không dùng shift)
-        const take = (Q, n) => { const out = []; let rest = n; while (rest > 0 && Q.i < Q.a.length) { const l = Q.a[Q.i], t = Math.min(rest, l.q); out.push({ q: t, u: l.u }); l.q -= t; rest -= t; if (l.q <= 0) Q.i++; } return { out, rest }; };
-        const total = () => Object.values(lots).reduce((a, Q) => !inW(Q.w) ? a : a + Q.a.slice(Q.i).reduce((b, l) => b + l.q * l.u, 0), 0);
+        const take = (Q, n) => { const out = []; let rest = n; while (rest > 0 && Q.i < Q.a.length) { const l = Q.a[Q.i], t = Math.min(rest, l.q); out.push({ q: t, u: l.u, ao: l.ao, c: l.c }); l.q -= t; rest -= t; if (l.q <= 0) Q.i++; } return { out, rest }; };
+        const total = () => Object.values(lots).reduce((a, Q) => !inW(Q.w) ? a : a + Q.a.slice(Q.i).reduce((b, l) => l.ao ? b : b + l.q * l.u, 0), 0);
         let open = null, cost = 0, nhap = 0, noCost = 0, over = 0, overCost = 0, tIn = 0, tOut = 0;
         // Hàng chuyển đến trong CÙNG NGÀY: phiếu chuyển lập sau (vd sửa tăng số lượng đơn sau khi chuyển thêm hàng) vẫn được tính cho phiếu bán ngày đó
         const ckIn = {}; list.forEach(r => { if (r.type === 'chuyenkho') { const key = r.date + '|' + r.categoryId + '|' + String(r.toWarehouseId || ''); (ckIn[key] = ckIn[key] || []).push(r); } });
         const ckDone = new Set();
         const left = Q => { let n = 0; for (let i = Q.i; i < Q.a.length; i++) n += Q.a[i].q; return n; };
         const pull = (d, k, w, need) => { const rs = ckIn[d + '|' + k + '|' + w]; if (!rs) return; for (const r of rs) { if (left(lotQ(k, w)) >= need) return; if (!ckDone.has(r)) move(r); } };
+        const byWh = {}; // vốn hàng bán của từng kho (bảng cầu nối lãi các kho)
         const byOrder = {}; // vốn từng đơn (để xem lãi từng đơn)
         const unitOf = {}; // giá vốn / quả của từng dòng bán (để hàng khách trả về kho mang đúng giá vốn lúc bán)
         const move = r => {
@@ -4767,13 +4876,9 @@ function App() {
             const k = String(r.categoryId), w = whOf(r), q = num(r.quantity), to = String(r.toWarehouseId || ''); if (!to || to === w) return;
             pull(r.date, k, w, q);
             const { out, rest } = take(lotQ(k, w), q), D2 = lotQ(k, to);
-            out.forEach(l => D2.a.push({ q: l.q, u: l.u }));
-            let ru = 0;
-            if (rest > 0) { // chuyển vượt số lô có giá ở kho đi: tạm theo giá gần nhất — tính vào "vượt số lô" (có cảnh báo) để KHÔNG sinh giá trị ảo làm lãi cao lên
-                const a = allAvg[k]; ru = last[k] || (a && a.q ? a.t / a.q : 0); D2.a.push({ q: rest, u: ru });
-                if (inP(r.date) && inW(w)) { over += rest; overCost += rest * ru; if (!ru) noCost += rest; }
-            }
-            const v = out.reduce((a, l) => a + l.q * l.u, 0) + rest * ru;
+            out.forEach(l => D2.a.push(l));
+            if (rest > 0) { const a = allAvg[k], u = last[k] || (a && a.q ? a.t / a.q : 0), c = inP(r.date) && inW(w); D2.a.push({ q: rest, u, ao: 1, c }); if (c) { over += rest; if (!u) noCost += rest; } }
+            const v = out.reduce((a, l) => l.ao ? a : a + l.q * l.u, 0);
             if (inP(r.date) && RW != null) { if (to === RW) tIn += v; if (w === RW) tOut += v; }
         };
         list.forEach(r => {
@@ -4783,26 +4888,27 @@ function App() {
             if (r.type === 'chuyenkho') { if (!ckDone.has(r)) move(r); return; }
             if (r.type === 'trahang') { // hàng khách trả: về kho thành 1 lô theo giá vốn lúc bán; giá vốn kỳ này giảm tương ứng (tồn cuối tăng)
                 if (q > 0) { const a = allAvg[k], u = unitOf[String(r.retLineId || '')] ?? (last[k] || (a && a.q ? a.t / a.q : 0)); Q.a.push({ q, u });
-                    if (inP(r.date) && inW(w)) { const key = r.retOrder || r.ticketNo || r.id; byOrder[key] = (byOrder[key] || 0) - q * u; } }
+                    if (inP(r.date) && inW(w)) { const key = r.retOrder || r.ticketNo || r.id; byOrder[key] = (byOrder[key] || 0) - q * u; byWh[w] = (byWh[w] || 0) - q * u; } }
                 return;
             }
             pull(r.date, k, w, q);
             const { out, rest } = take(Q, q); let c = out.reduce((a, l) => a + l.q * l.u, 0);
+            if (inP(r.date) && inW(w)) out.forEach(l => { if (l.ao) { overCost += l.q * l.u; if (!l.c) { over += l.q; if (!l.u) noCost += l.q; } } }); // bán hàng của lô thiếu: vốn tạm tính
             if (rest > 0) { // bán vượt số lô có ở kho này: tạm tính theo giá nhập gần nhất (hoặc bình quân) của loại đó — có cảnh báo
                 const a = allAvg[k], u = last[k] || (a && a.q ? a.t / a.q : 0);
                 if (inP(r.date) && inW(w)) { over += rest; overCost += rest * u; if (!u) noCost += rest; }
                 c += rest * u;
             }
             if (q > 0) unitOf[String(r.id)] = c / q;
-            if (inP(r.date) && inW(w)) { cost += c; const key = r.orderNo || r.ticketNo || r.id; byOrder[key] = (byOrder[key] || 0) + c; }
+            if (inP(r.date) && inW(w)) { cost += c; byWh[w] = (byWh[w] || 0) + c; const key = r.orderNo || r.ticketNo || r.id; byOrder[key] = (byOrder[key] || 0) + c; }
         });
         const close = total(); if (open == null) open = close;
         const O = Math.round(open), C = Math.round(close), N = Math.round(nhap), OV = Math.round(overCost), TN = Math.round(tIn - tOut);
         // tồn cuối kỳ theo từng loại (số quả + giá trị các lô còn lại, trong phạm vi kho đang xem)
-        const bc = {}; Object.values(lots).forEach(Q => { if (!inW(Q.w)) return; const x = bc[Q.k] || (bc[Q.k] = { k: Q.k, q: 0, v: 0 }); Q.a.slice(Q.i).forEach(l => { x.q += l.q; x.v += l.q * l.u; }); });
+        const bc = {}; Object.values(lots).forEach(Q => { if (!inW(Q.w)) return; const x = bc[Q.k] || (bc[Q.k] = { k: Q.k, q: 0, v: 0 }); Q.a.slice(Q.i).forEach(l => { if (l.ao) return; x.q += l.q; x.v += l.q * l.u; }); });
         const byCat = Object.values(bc).filter(x => x.q > 0 || x.v);
         // đầu + nhập + chuyển kho (vào − ra) − cuối = vốn của hàng có trong kho; cộng phần bán vượt (nếu có) để ra tổng giá vốn
-        return { cost: O + N + TN - C + OV, open: O, close: C, nhap: N, trans: TN, over, overCost: OV, noCost, byOrder, byCat };
+        return { cost: O + N + TN - C + OV, open: O, close: C, nhap: N, trans: TN, over, overCost: OV, noCost, byOrder, byCat, byWh };
     }, [okRecords, revStartDate, revEndDate, RW]); // tính lại chỉ khi phiếu / kỳ báo cáo / kho đổi (dữ liệu lớn: không chạy lại mỗi lần gõ phím)
     const expRev = okExpenses.filter(ex => inRange(ex.date, revStartDate, revEndDate));
     const chiPhiKhac = expRev.filter(ex => RW == null || String(ex.warehouseId || '') === RW).reduce((a, ex) => a + ex.amount, 0);
@@ -4810,6 +4916,16 @@ function App() {
     // Thu khác (ghi ở Sổ quỹ) cộng vào lợi nhuận — trừ khoản góp vốn / vay (inType 'von') và tiền NV nộp về (đã tính ở doanh thu)
     const laiTienGui = RW != null ? 0 : cashflows.filter(cf => inRange(cf.date, revStartDate, revEndDate) && cf.flowType === 'in' && cf.kind !== 'nvnop' && cf.inType !== 'von').reduce((a, cf) => a + num(cf.amount), 0);
     const loiNhuan = (doanhThuXuat + laiTienGui) - (giaVon.cost + chiPhiKhac);
+    // Xem riêng 1 kho: chưa trừ chi phí chung nên chỉ là "lãi góp của kho", không phải lợi nhuận thuần
+    const tenLai = RW ? 'Lãi Góp Của Kho' : 'Lợi Nhuận Thuần', tamTinh = giaVon.over > 0;
+    // Cầu nối: lãi góp từng kho − chi phí chung + thu khác = lợi nhuận thuần toàn cửa hàng
+    const cauNoi = RW == null && warehouses.length > 1 ? (() => {
+        const rows = whSort(warehouses).map(w => { const id = String(w.id), rs = recRev.filter(r => whOf(r) === id);
+            return { id, name: whName(L, id), dt: sumT(rs, 'xuat') + sumT(rs, 'giaokhach') - sumT(rs, 'trahang'), von: Math.round(giaVon.byWh[id] || 0), chi: expRev.filter(ex => String(ex.warehouseId || '') === id).reduce((a, ex) => a + ex.amount, 0) }; })
+            .map(x => ({ ...x, lai: x.dt - x.von - x.chi }));
+        const chung = expRev.filter(ex => !ex.warehouseId).reduce((a, ex) => a + ex.amount, 0);
+        return { rows, chung, tron: loiNhuan - (rows.reduce((a, x) => a + x.lai, 0) - chung + laiTienGui) }; // tron: chênh vài đồng do làm tròn
+    })() : null;
 
     // Khách lẻ trả tiền ngay lúc bán (không có phiếu thu riêng) => tính thẳng từ đơn: tiền vào quỹ ngày bán; trả hàng bằng phiếu riêng => tiền ra quỹ ngày trả.
     // Đơn giao cho NV: tiền tính theo phiếu báo giao của NV. NV bán hàng đang cầm: tiền mặt NV giữ (công nợ NV), chuyển khoản vào quỹ.
@@ -6745,7 +6861,7 @@ function App() {
             rows = orders.map(x => ({ key: x.k, onClick: open(x.k), cells: [two(x.k, `${fmtDayVN(x.date)} · ${x.who}`), M(x.rev), h('span', { className: 'text-amber-700 font-bold' }, M(x.cost)), h('b', null, signed(x.rev - x.cost))] }));
             const sr = orders.reduce((a, x) => a + x.rev, 0), sc = orders.reduce((a, x) => a + x.cost, 0);
             foot = ['Tổng', M(sr), M(sc), signed(sr - sc)];
-            if (sel === 'ln') note = `Lãi gộp ${fmt(doanhThuXuat - giaVon.cost)} đ + thu khác ${fmt(laiTienGui)} đ − các khoản chi ${fmt(chiPhiKhac)} đ = lợi nhuận thuần ${fmt(loiNhuan)} đ.`;
+            if (sel === 'ln') note = `Lãi gộp ${fmt(doanhThuXuat - giaVon.cost)} đ + thu khác ${fmt(laiTienGui)} đ − các khoản chi ${fmt(chiPhiKhac)} đ = ${tenLai.toLowerCase()} ${fmt(loiNhuan)} đ.`;
             else if (giaVon.over) note = `Có ${fmt(giaVon.over)} quả bán / chuyển kho vượt số đã nhập (có giá), tạm tính vốn ${fmt(giaVon.overCost)} đ.`;
         } else if (sel === 'chi') {
             title = 'Các khoản chi'; empty = 'Chưa có khoản chi nào trong kỳ';
@@ -6787,6 +6903,8 @@ function App() {
                 dateFilter(revStartDate, setRevStartDate, revEndDate, setRevEndDate))),
         RW && chiPhiChung ? h('div', { className: 'p-3 rounded-xl bg-slate-50 border text-sm text-slate-600' }, h('i', { className: 'fas fa-circle-info mr-2' }),
             `Đang xem riêng ${whName(L, RW)}: chưa trừ ${fmt(chiPhiChung)} đ chi phí chung của công ty (không ghi cho kho nào) và lãi tiền gửi.`) : null,
+        tamTinh ? h('div', { role: 'alert', className: 'p-3 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700 font-semibold' }, h('i', { className: 'fas fa-triangle-exclamation mr-2' }),
+            `Sổ chưa đối soát: ${fmt(giaVon.over)} quả bán / chuyển kho vượt số đã nhập. Giá vốn và lãi dưới đây chỉ là tạm tính — hãy bổ sung phiếu nhập còn thiếu.`) : null,
         (() => {
             // Bấm vào ô → mở lịch sử của mục đó ngay bên dưới (bấm lại để đóng)
             const sel = revSel, pick = k => () => setRevSel(k);
@@ -6797,7 +6915,7 @@ function App() {
                 statCard('Giá Vốn Hàng Đã Bán', `${fmt(giaVon.cost)} đ`, 'text-amber-600', [hint('gv')], on('gv'), pick('gv')),
                 statCard('Các Khoản Chi', `${fmt(chiPhiKhac)} đ`, 'text-rose-600', [hint('chi')], on('chi'), pick('chi')),
                 statCard('Giá Trị Tồn Kho Cuối Kỳ', `${fmt(giaVon.close)} đ`, 'text-slate-700', [['Đầu kỳ:', `${fmt(giaVon.open)} đ`], ['Nhập trong kỳ:', `${fmt(giaVon.nhap)} đ`], hint('ton')], on('ton'), pick('ton')),
-                statCard('Lợi Nhuận Thuần', `${fmt(loiNhuan)} đ`, loiNhuan >= 0 ? 'text-emerald-600' : 'text-rose-600', [hint('ln')], `col-span-2 lg:col-span-1 border-l-4 ${loiNhuan >= 0 ? 'border-l-emerald-500' : 'border-l-rose-500'}` + on('ln'), pick('ln')));
+                statCard(tenLai + (tamTinh ? ' (tạm tính)' : ''), `${fmt(loiNhuan)} đ`, loiNhuan >= 0 ? 'text-emerald-600' : 'text-rose-600', [hint('ln')], `col-span-2 lg:col-span-1 border-l-4 ${loiNhuan >= 0 ? 'border-l-emerald-500' : 'border-l-rose-500'}` + on('ln'), pick('ln')));
         })(),
         h('div', { className: `${CARD} p-4 md:p-6 space-y-3 md:space-y-4` },
             // bấm tiêu đề để ẩn / hiện (nhớ lựa chọn)
@@ -6818,9 +6936,16 @@ function App() {
                 plRow('4. Các Khoản Chi (Sổ Quỹ):', `- ${fmt(chiPhiKhac)} đ`, 'text-rose-600'),
                 h('div', { className: 'p-3 md:p-4 bg-teal-50 rounded-xl text-teal-950 border border-teal-200' },
                     h('div', { className: 'flex justify-between items-center gap-2' },
-                        h('span', { className: 'font-black text-sm md:text-base whitespace-nowrap' }, 'LỢI NHUẬN THUẦN'),
+                        h('span', { className: 'font-black text-sm md:text-base whitespace-nowrap' }, tenLai.toUpperCase() + (tamTinh ? ' (TẠM TÍNH)' : '')),
                         h('span', { className: `font-black text-lg md:text-xl whitespace-nowrap ${loiNhuan >= 0 ? 'text-emerald-600' : 'text-rose-600'}` }, `${fmt(loiNhuan)} đ`)),
-                    h('div', { className: 'text-[11px] md:text-xs font-semibold text-slate-500 whitespace-nowrap' }, '= (1) + (2) − (3) − (4)'))))
+                    h('div', { className: 'text-[11px] md:text-xs font-semibold text-slate-500 whitespace-nowrap' }, '= (1) + (2) − (3) − (4)')),
+                cauNoi ? h('div', { className: 'space-y-2' },
+                    h('h4', { className: 'font-bold text-slate-700' }, 'Lãi góp từng kho'),
+                    table([['Kho', ''], ['Bán', 'text-right'], ['Vốn', 'text-right'], ['Chi', 'text-right'], ['Lãi góp', 'text-right']],
+                        cauNoi.rows.map(x => h('tr', { key: x.id }, [x.name, fmt(x.dt), fmt(x.von), fmt(x.chi), h('b', { className: x.lai >= 0 ? 'text-emerald-600' : 'text-rose-600' }, fmt(x.lai))].map((c, i) => h('td', { key: i, className: 'px-1.5 py-2.5 md:p-3 text-[12.5px] md:text-sm ' + (i ? 'text-right whitespace-nowrap' : '') }, c))))),
+                    h('div', { className: 'p-3 rounded-xl bg-slate-50 text-xs space-y-1 text-slate-600' },
+                        [['Cộng lãi góp các kho', cauNoi.rows.reduce((a, x) => a + x.lai, 0)], ['Chi phí chung (không ghi cho kho nào)', -cauNoi.chung], ['Thu khác (Sổ Quỹ)', laiTienGui], ...(cauNoi.tron ? [['± Làm tròn', cauNoi.tron]] : []), ['= Lợi nhuận thuần toàn cửa hàng', loiNhuan]].map(([lb, v], i) =>
+                            h('div', { key: i, className: 'flex justify-between gap-2' }, h('span', null, lb), h('span', { className: 'font-bold whitespace-nowrap' }, `${fmt(v)} đ`))))) : null))
     );
 
     // Lý do khách nợ: từng phiếu bán / giao (ai giao, ngày, mã phiếu, đã trả lúc giao, công ty thu sau, còn nợ)
