@@ -1,7 +1,7 @@
 /* Bán Hàng — cho phép mở app khi không có mạng.
    Đặt file này CÙNG THƯ MỤC với index.html trên GitHub Pages.
    - Trang app: hỏi bản mới trên mạng trước (cập nhật ngay khi bạn đưa index.html mới lên);
-     mạng chậm quá 1,5 giây hoặc mất mạng => mở bản đã lưu trên máy, bản mới tải ngầm và dùng ở lần mở sau.
+     mạng chậm quá 1,5 giây, mất mạng hoặc máy chủ trang web báo lỗi tạm thời (502, 503, 504) => mở bản đã lưu trên máy, bản mới tải ngầm và dùng ở lần mở sau.
    - Thư viện React, phông chữ: dùng bản đã lưu (nhanh), tự cập nhật ngầm.
    - Dữ liệu Google Sheet (Apps Script): không đụng tới — luôn gửi / nhận trực tiếp. */
 // Tên bộ nhớ đệm gắn với thư mục của app: 2 app chung 1 địa chỉ (…/Ban-hang/ và …/Ban-hang-V2/) không xóa đệm của nhau
@@ -47,7 +47,11 @@ self.addEventListener('fetch', e => {
     });
     // trả lời chậm vẫn được lưu lại cho lần mở sau
     e.waitUntil(net.then(() => put).catch(() => {}));
-    e.respondWith(saved.then(hit => hit ? timeout(1500, net).catch(() => hit) : net)
+    // Máy chủ trang web đang lỗi tạm thời (502, 503, 504): dùng bản đã lưu nếu có và báo cho app. Lỗi khác (404, 403…) thì trả nguyên.
+    const tell = async () => { // trang mới chỉ có sau khi trả lời xong => thử lại vài lần
+      for (let i = 0; i < 10 && e.resultingClientId; i++) { const c = await self.clients.get(e.resultingClientId); if (c) { c.postMessage({ type: 'BAN_LUU' }); return; } await new Promise(r => setTimeout(r, 500)); } };
+    const old = hit => { try { e.waitUntil(tell().catch(() => {})); } catch (x) {} return hit; };
+    e.respondWith(saved.then(hit => hit ? timeout(1500, net).then(res => (res && [502, 503, 504].includes(res.status) ? old(hit) : res), () => hit) : net)
       .catch(() => new Response('<meta charset="utf-8"><p style="font:16px sans-serif;padding:24px">Không có mạng và chưa có bản lưu trên máy. Hãy mở app 1 lần khi có mạng.</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } })));
     return;
   }
