@@ -1483,7 +1483,7 @@ function LogoMark({ size = 40 }) {
 const DEMO_MODE = false;
 const TEST_BUILD = false;
 const EGGS_PER_DAY = 300;
-const APP_BUILD = 'bh-1.35'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const APP_BUILD = 'bh-1.36'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
 const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
 const APP_API = 'bh-1.35'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
@@ -3581,8 +3581,8 @@ const slipRow = ({ key, n, cls, no, name, meta, total, totalCls, st, lines, extr
         h('div', { className: 'flex items-baseline justify-between gap-3' },
             h('b', { className: 'min-w-0 break-words text-[13px] text-slate-800' }, name),
             total ? h('span', { className: `shrink-0 font-black text-sm whitespace-nowrap ${totalCls || 'text-slate-800'}` }, total) : null),
-        h('div', { className: 'flex flex-wrap items-center gap-2' },
-            h('div', { className: 'order-1 flex-1 min-w-0 min-h-[26px] flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500' }, meta ? h('span', { className: 'min-w-0 break-words' }, meta) : null, chips),
+        h('div', { className: 'flex flex-wrap items-center justify-end gap-2' }, // dòng ngày trống thì thu lại, không để hở
+            h('div', { className: `order-1 flex-1 min-w-0 ${icons ? 'min-h-[26px]' : ''} empty:hidden flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500` }, meta ? h('span', { className: 'min-w-0 break-words' }, meta) : null, chips),
             icons ? h('div', { className: 'order-2 sm:order-3 shrink-0 -mr-1.5', onClick: dung }, icons) : null,
             lines && lines.length ? h('div', { className: w + 'order-4' }, slipLines(lines)) : null,
             extra ? h('div', { className: w + 'order-5 space-y-1.5' }, extra) : null,
@@ -6288,7 +6288,7 @@ function App() {
                 // Điện thoại: mỗi phiếu 1 thẻ gọn
                 sqHidden['khoRecs'] ? null : h('div', { className: 'ds-the lg:hidden space-y-2' },
                     dayShown.length ? dayShown.map(({ r, recs, no, total }, i) => { const ck = r.type === 'chuyenkho', inn = r.type === 'nhap' || r.type === 'nopve' || r.type === 'trahang' || (ck && String(r.toWarehouseId) === W);
-                        return slipRow({ key: r.id, n: daySlips.length - i, cls: recs.every(isApproved) ? '' : 'bg-amber-50/60', no, name: partnerNameOf(r) || (REC_TYPES[r.type] || {}).label || '', meta: isDay ? '' : fmtDayVN(r.date), total: total ? fmt(total) + ' đ' : '',
+                        return slipRow({ key: r.id, n: daySlips.length - i, cls: recs.every(isApproved) ? '' : 'bg-amber-50/60', no, name: partnerNameOf(r) || (REC_TYPES[r.type] || {}).label || '', meta: fmtDayVN(r.date), total: total ? fmt(total) + ' đ' : '',
                             st: [ck ? 'Chuyển' : r.type === 'trahang' ? 'Trả' : inn ? 'Nhập' : 'Bán', (REC_TYPES[r.type] || REC_TYPES.xuat).badge],
                             lines: recs.map(x => slipLine(x.id, catNameOf(x), num(x.quantity), ck && !W ? 'text-cyan-700' : inn ? 'text-amber-700' : 'text-rose-700', ck && !W ? '' : inn ? '+' : '−')) }); })
                         : oTrong('fa-receipt', `Không có phiếu nào ${periodLabel}`)),
