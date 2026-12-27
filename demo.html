@@ -1482,9 +1482,9 @@ const DEMO_MODE = false;
 // BẢN TEST: dữ liệu mẫu lưu trên máy, không kết nối Google Sheet
 const TEST_BUILD = true;
 const EGGS_PER_DAY = 300;
-const APP_BUILD = 'bh-1.33'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const APP_BUILD = 'bh-1.34'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
 const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
-const APP_API = 'bh-1.33'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
+const APP_API = 'bh-1.34'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
 // Mọi màu của app đi qua biến CSS --color-*. Mỗi bộ màu gồm 4 nhóm, mỗi nhóm sinh thang 50…950 từ 1 màu gốc:
@@ -1711,10 +1711,18 @@ function lsJson(k) { try { return JSON.parse(lsGet(k)); } catch (e) { return nul
 // Kho bền thứ 2 trên máy (IndexedDB) cho hàng chờ đồng bộ: localStorage đầy / bị xóa vẫn còn bản này
 const IDB = (() => {
     let p = null;
-    const open = () => p || (p = new Promise((ok, no) => { try { const r = indexedDB.open('bh_store', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); } catch (e) { no(e); } }));
-    const run = (mode, fn) => open().then(db => new Promise((ok, no) => { const t = db.transaction('kv', mode), rq = fn(t.objectStore('kv')); t.oncomplete = () => ok(rq && rq.result); t.onerror = () => no(t.error); t.onabort = () => no(t.error); }));
+    // Mở hỏng thì lần sau mở lại (không nhớ mãi lần hỏng)
+    const open = () => p || (p = new Promise((ok, no) => { try { const r = indexedDB.open('bh_store', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => { r.result.onclose = () => { p = null; }; ok(r.result); }; r.onerror = () => no(r.error); } catch (e) { no(e); } }).catch(e => { p = null; throw e; }));
+    // chac: chờ trình duyệt ghi hẳn xuống đĩa rồi mới báo xong
+    const run = (mode, fn, chac) => open().then(db => new Promise((ok, no) => { const t = chac ? db.transaction('kv', mode, { durability: 'strict' }) : db.transaction('kv', mode), rq = fn(t.objectStore('kv'), t); t.oncomplete = () => ok(rq && rq.result); t.onerror = () => no(t.error); t.onabort = () => no(t.error); }));
+    const lau = (q, ms) => Promise.race([q, new Promise((ok, no) => setTimeout(() => no(new Error('quá lâu')), ms))]);
     // read: báo lỗi khi đọc không được (get: lỗi hay không có đều là undefined)
     return { read: k => run('readonly', st => st.get(nsKey(k))), get: k => run('readonly', st => st.get(nsKey(k))).catch(() => undefined), set: (k, v) => run('readwrite', st => st.put(v, nsKey(k))).then(() => true).catch(() => false),
+        /* Ghi hàng chờ. giu = { key, id }: chỉ ghi khi dòng giữ chỗ vẫn mang mã của tab này, xét trong CÙNG 1 giao dịch nên tab đã mất chỗ không thể ghi đè. */
+        keep: (k, v, giu) => lau(run('readwrite', (st, t) => { const put = () => st.put(v, nsKey(k)); if (!giu) { put(); return null; }
+            const g = st.get(nsKey(giu.key)); g.onsuccess = () => { if (g.result && g.result.id === giu.id) put(); else t.abort(); }; return null; }, true), 6000).then(() => true).catch(() => false),
+        // Đọc rồi ghi trong 1 giao dịch (2 tab cùng làm thì trình duyệt xếp lần lượt). fn(cũ) trả về bản mới, hoặc null = không đổi. Kết quả: bản đang có sau giao dịch
+        swap: (k, fn) => { let out; return lau(run('readwrite', st => { const g = st.get(nsKey(k)); g.onsuccess = () => { const v = fn(g.result); out = v || g.result; if (v) st.put(v, nsKey(k)); }; return null; }), 3000).then(() => out); },
         keys: () => run('readonly', st => st.getAllKeys()).then(l => (l || []).map(String)).catch(() => []) };
 })();
 
@@ -1813,7 +1821,15 @@ const fmt = n => { const v = Number(n) || 0; return VN_NUM ? VN_NUM.format(v) : 
 // Ngày theo giờ máy (tránh lỗi toISOString trả về ngày hôm trước trước 7h sáng ở VN)
 function dayOf(t) { const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); }
 function todayStr() { return dayOf(new Date()); }
-function newId() { return Date.now().toString() + Math.floor(Math.random() * 1000).toString().padStart(3, '0'); }
+// Khung nhúng bị giới hạn (sandbox): chỉ đọc navigator.serviceWorker là trình duyệt đã báo lỗi => coi như không có
+const swOf = () => { try { return (typeof navigator !== 'undefined' && navigator.serviceWorker) || null; } catch (e) { return null; } };
+// Mã phiếu, mã thao tác: 13 số giờ (mili-giây) + 22 số ngẫu nhiên mạnh. Vẫn toàn chữ số như mã cũ (16 số) để các chỗ nhận dạng mã 'pt123-1', app bản cũ vẫn đọc được; mã cũ giữ nguyên.
+function newId() {
+    let s = ''; const C = typeof crypto !== 'undefined' && crypto.getRandomValues ? crypto : null;
+    while (s.length < 22) { const a = new Uint8Array(32); if (C) C.getRandomValues(a); else for (let i = 0; i < 32; i++) a[i] = Math.random() * 256;
+        a.forEach(x => { if (x < 250 && s.length < 22) s += x % 10; }); }
+    return Date.now().toString() + s;
+}
 function inRange(date, s, e) { if (s && date < s) return false; if (e && date > e) return false; return true; }
 // Quy đổi luôn hiện dưới ô số lượng: nhập theo quả -> ra dây; nhập theo dây -> ra quả
 function convText(mode, raw) {
@@ -4102,6 +4118,7 @@ function App() {
     const [lockDraft, setLockDraft] = useState('');
     const [viewOn, setViewOn] = useState(null); // tài khoản chỉ xem còn bật trên máy chủ? null = chưa hỏi được
     const pushStRef = useRef(''), [pushFull, setPushFull] = useState(null); // pushFull: thông báo có ghi tên, địa chỉ, số tiền không (null = máy chủ chưa có lựa chọn này)
+    const [noteErr, setNoteErr] = useState(null), [loginHot, setLoginHot] = useState(''); // tin báo không gửi được { n, at }; giờ gần nhất có người nhập sai mật khẩu tới mức bị khóa
     const [histErr, setHistErr] = useState(''); // máy chủ báo có lần không ghi được Lịch sử sửa xóa
     // Máy chủ đã trả lời mà không phải bh-1.9 trở lên (kể cả bản rất cũ không ghi phiên bản) => coi là bản cũ: KHÔNG gửi ghi sổ
     const oldServer = isRemote && !!serverVer && !srvVerOk(serverVer);
@@ -4126,7 +4143,7 @@ function App() {
     const [outbox, setOutboxState] = useState([]);
     const outboxRef = useRef([]);
     const flushing = useRef(false);
-    const inflight = useRef(new Set());
+    const inflight = useRef(new Set()); const holdOps = useRef(new Set()); // chưa biết máy này có giữ được phiếu không: khoan gửi
     const retryTimer = useRef(null);
     const syncSeq = useRef(0);
     const [syncState, setSyncState] = useState('idle'); // idle | syncing | offline (mất mạng) | stuck (máy chủ lỗi)
@@ -4139,24 +4156,39 @@ function App() {
        Dùng khóa của trình duyệt (Web Locks). Tab sau hiện "đang mở ở cửa sổ khác" + nút "Dùng ở đây" (tab trước sẽ tự dừng). */
     const [tabBlocked, setTabBlocked] = useState(false);
     const tabBlockedRef = useRef(false); tabBlockedRef.current = tabBlocked;
-    const takeTab = useRef(null), leaseOk = useRef(null);
+    const takeTab = useRef(null), leaseOk = useRef(null), holdTab = useRef(null), leaseId = useRef(null);
+    // Trước khi nhận 1 thao tác ghi: tab này có chắc đang giữ chỗ không (chỉ trình duyệt cũ mới phải hỏi)
+    const canHold = async () => { if (!isRemote || !holdTab.current || await holdTab.current()) return true; showToast('Cửa sổ này đang chỉ xem nên CHƯA lưu. Hãy dùng app ở 1 cửa sổ, hoặc cập nhật trình duyệt.', 'error'); return false; };
     useEffect(() => {
         const L = typeof navigator !== 'undefined' && navigator.locks;
         if (!isRemote || !outboxKey) { setTabBlocked(false); return; }
-        if (!L || !L.request) { // trình duyệt cũ không có Web Locks: giữ chỗ bằng 1 dòng trong localStorage, mỗi 2 giây ghi lại giờ
-            const key = 'bh_tab::' + outboxKey, me = newId() + Math.random().toString(36).slice(2, 8); let mine = false, off = false;
-            const lost = () => { mine = false; off = true; tabBlockedRef.current = true; setTabBlocked(true); };
-            const hold = () => { mine = true; lsSet(key, JSON.stringify({ id: me, at: Date.now() })); };
-            // true = tab này vẫn giữ chỗ. Đã mất chỗ thì không tự giành lại (hàng chờ trong tab này có thể đã cũ), phải bấm "Dùng ở đây"
-            const check = () => { if (off) return false; const c = lsJson(key);
-                if (c && c.id !== me && (mine || Date.now() - Number(c.at) < 7000)) { lost(); return false; }
-                hold(); return true; };
-            leaseOk.current = check; setTabBlocked(!check());
-            const t = setInterval(check, 2000), onSt = e => { if (!e.key || e.key === nsKey(key)) { if (mine) { const c = lsJson(key); if (c && c.id !== me) lost(); } } };
-            const bye = () => { const c = lsJson(key); if (mine && c && c.id === me) lsDel(key); };
-            window.addEventListener('storage', onSt); window.addEventListener('pagehide', bye); window.addEventListener('pageshow', check);
-            takeTab.current = () => { lsSet(key, JSON.stringify({ id: 'giành lại', at: 0 })); location.reload(); };
-            return () => { clearInterval(t); bye(); leaseOk.current = null; window.removeEventListener('storage', onSt); window.removeEventListener('pagehide', bye); window.removeEventListener('pageshow', check); };
+        if (!L || !L.request) {
+            /* Trình duyệt cũ không có Web Locks: giữ chỗ bằng 1 dòng trong IndexedDB { id, at, n }, đọc và ghi trong 1 giao dịch nên không thể có 2 tab cùng giành được.
+               Tab giữ chỗ gia hạn mỗi 1 giây và chỉ tự coi là còn giữ trong 4 giây kể từ lần gia hạn cuối; tab khác phải đợi 6,5 giây. n tăng mỗi lần đổi chủ.
+               Không đọc / ghi được dòng này => không chắc mình giữ chỗ => chỉ xem. */
+            const key = 'bh_tab::' + outboxKey, bye = key + '::bye', me = newId(), GIU = 4000, HET = 6500; let until = 0, had = false, off = false, dead = false, run = null;
+            const block = v => { tabBlockedRef.current = !!v; setTabBlocked(v); };
+            const live = () => !off && had && Date.now() < until;
+            const beat = () => run || (run = (async () => {
+                if (off || dead) return false; const t0 = Date.now(); let id0 = '', no = false;
+                try { await IDB.swap(key, o => { no = false; id0 = o ? String(o.id) : ''; const at = num(o && o.at);
+                    if (o && o.id === me) return { ...o, at: t0 };
+                    if (had || (o && o.id && lsGet(bye) !== o.id && t0 - at <= HET && at <= t0 + 60000)) { no = true; return null; }
+                    return { id: me, at: t0, n: num(o && o.n) + 1 }; }); } catch (e) { if (!live()) block('nolock'); return live(); }
+                if (dead) return false;
+                if (no) { until = 0; if (had) { off = true; lsSet(bye, id0); } block(true); return false; } // đã mất chỗ thì không tự giành lại (hàng chờ trong tab này có thể đã cũ), phải bấm "Dùng ở đây"
+                const cho = !live(), wait = tabBlockedRef.current === true && !had; had = true; until = t0 + GIU;
+                if (wait) { location.reload(); return false; } // vừa được chỗ sau khi phải chờ: tải lại để đọc hàng chờ mới nhất
+                block(false); if (cho && obBox.current.ready && outboxRef.current.length) { setOutbox(outboxRef.current); setTimeout(() => flush(), 50); }
+                return true;
+            })().finally(() => { run = null; }));
+            leaseOk.current = live; holdTab.current = async () => live() || beat(); leaseId.current = { key, id: me };
+            beat(); const t = setInterval(beat, 1000), onVis = () => { if (document.visibilityState === 'visible') beat(); };
+            const leave = () => { if (had && !off) lsSet(bye, me); }, back = () => { if (lsGet(bye) === me) lsDel(bye); beat(); };
+            window.addEventListener('pagehide', leave); window.addEventListener('pageshow', back); document.addEventListener('visibilitychange', onVis);
+            takeTab.current = async () => { block('take'); const xin = 'gianh' + newId(); try { await IDB.swap(key, o => ({ id: xin, at: Date.now() - (HET - GIU), n: num(o && o.n) + 1 })); } catch (e) { block('nolock'); return; }
+                const t1 = Date.now(), iv = setInterval(() => { if (lsGet(bye) === xin || Date.now() - t1 > GIU + 300) { clearInterval(iv); location.reload(); } }, 150); }; // tab kia báo đã dừng (ghi mã vào ô bye) thì vào ngay; nó đang treo thì đợi hết hạn giữ chỗ
+            return () => { dead = true; clearInterval(t); leave(); leaseOk.current = holdTab.current = leaseId.current = null; window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', back); document.removeEventListener('visibilitychange', onVis); };
         }
         let dead = false, release = null;
         const name = 'bh-tab::' + nsKey(outboxKey);
@@ -4172,18 +4204,25 @@ function App() {
     }, [isRemote, outboxKey]);
     // ready: đã đọc xong bản lưu cũ (chưa xong thì không ghi, không dọn, không gửi); idb: đã đọc được IndexedDB; first: mã các thao tác hiện tạm lúc mở
     const obBox = useRef({ ready: false, idb: false, seq: 0, ack: [], first: new Map(), main: new Set() });
+    // Trả về lời hứa: true = đã nằm chắc ở ít nhất 1 kho trên máy (localStorage hoặc IndexedDB), false = chưa kho nào nhận
     const setOutbox = list => {
-        outboxRef.current = list; setOutboxState(list); if (!outboxKey) return;
-        if (leaseOk.current && !leaseOk.current()) return; // tab khác đang giữ hàng chờ: không ghi đè. Trả về: đã lưu được ít nhất 1 nơi
-        const B = obBox.current, k = outboxKey;
-        if (!B.ready) { // chưa đọc xong 2 bản lưu cũ: không đụng vào bản nào, thao tác mới cất riêng
-            const ok = lsSet(k + '::new', JSON.stringify(list.filter(o => !B.main.has(o.qid) || (B.first.has(o.qid) && obBody(o) !== obBody(B.first.get(o.qid)))).map(o => B.main.has(o.qid) ? obAside(o) : o))); if (!ok) setOutboxRisk(true); return; }
+        outboxRef.current = list; setOutboxState(list); if (!outboxKey) return Promise.resolve(true);
+        if (leaseOk.current && !leaseOk.current()) return Promise.resolve(false); // tab khác đang giữ hàng chờ: không ghi đè
+        const B = obBox.current, k = outboxKey, risk = v => { if (obBox.current === B) setOutboxRisk(v); };
+        // Cất riêng phần mới (khi chưa đụng được vào bản chính): localStorage trước, không được thì IndexedDB
+        const aside = part => { const txt = JSON.stringify(part);
+            if (lsSet(k + '::new', txt)) { if (B.newDb) { B.newDb = false; IDB.keep(k + '::new', '', leaseId.current); } return Promise.resolve(true); }
+            return IDB.keep(k + '::new', txt, leaseId.current).then(ok => { if (ok) { B.newDb = true; lsDel(k + '::new'); } return ok; }); };
+        if (!B.ready) // chưa đọc xong 2 bản lưu cũ: không đụng vào bản nào, thao tác mới cất riêng
+            return aside(list.filter(o => !B.main.has(o.qid) || (B.first.has(o.qid) && obBody(o) !== obBody(B.first.get(o.qid)))).map(o => B.main.has(o.qid) ? obAside(o) : o)).then(ok => { if (!ok) risk(true); return ok; });
         const at = Date.now(), seq = ++B.seq, ack = B.ack;
         ['::ok', '::seq', '::at'].forEach(x => lsDel(k + x)); // ghi không trọn (bộ nhớ đầy) thì không còn các dấu này => lần mở sau coi bản này là cũ hơn
         const okLs = (B.idb || lsSet(k + '::blind', '1')) && lsSet(k, JSON.stringify(list)) && lsSet(k + '::ack', JSON.stringify(ack)) && lsSet(k + '::at', String(at)) && lsSet(k + '::seq', String(seq)) && lsSet(k + '::ok', String(seq));
-        if (!okLs && list.length) setOutboxRisk(true);
-        if (!B.idb) { if (okLs) setOutboxRisk(false); return Promise.resolve(okLs); } // IndexedDB chưa đọc được: không ghi đè lên bản có thể còn phiếu
-        return IDB.set(k, { list, at, seq, ack }).then(okDb => { if (seq === B.seq) setOutboxRisk(!okLs && !okDb && list.length > 0); return okLs || okDb; });
+        if (!B.idb) { // IndexedDB chưa đọc được: không ghi đè lên bản có thể còn phiếu
+            if (okLs) { risk(false); return Promise.resolve(true); }
+            return aside(list).then(ok => { if (seq === B.seq) risk(!ok && list.length > 0); return ok; }); }
+        const db = IDB.keep(k, { list, at, seq, ack }, leaseId.current).then(okDb => { if (seq === B.seq) risk(!okLs && !okDb && list.length > 0); return okLs || okDb; });
+        return okLs ? Promise.resolve(true) : db;
     };
     const ackOps = qids => { const B = obBox.current; B.ack = B.ack.concat(qids).slice(-OB_ACK); };
     useEffect(() => {
@@ -4211,12 +4250,14 @@ function App() {
             }
             const qs = new Set(), list = next.filter(o => !qs.has(o.qid) && qs.add(o.qid));
             B.seq = Math.max(B.seq, p.seq); B.ack = [...new Set(p.ack.concat(B.ack))].filter(q => !qs.has(q)).slice(-OB_ACK); B.ready = true;
-            const saved = setOutbox(list); if (saved) saved.then(ok => { if (!ok) return; lsDel(outboxKey + '::new'); if (B.idb) lsDel(outboxKey + '::blind'); }); // lưu được rồi mới dọn bản chờ tạm
+            setOutbox(list).then(ok => { if (!ok) return; lsDel(outboxKey + '::new'); if (B.idb) { lsDel(outboxKey + '::blind'); if (B.newDb) { B.newDb = false; IDB.keep(outboxKey + '::new', '', leaseId.current); } } }); // lưu được rồi mới dọn bản chờ tạm
             if (srvDb.current) setDb(applyOutbox(srvDb.current, list));
             if (extra) showToast(`Đã khôi phục ${extra} thao tác chưa gửi từ bộ nhớ dự phòng`);
             if (list.length) { clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), 300); }
         };
-        const read = n => IDB.read(outboxKey).then(v => { if (dead) return; B.idb = true; merge(v || null); })
+        const read = n => Promise.all([IDB.read(outboxKey), IDB.read(outboxKey + '::new')]).then(([v, moi]) => { if (dead) return; B.idb = true;
+                if (moi) { let w = []; try { w = JSON.parse(moi) || []; } catch (e) { /* hỏng thì bỏ */ } B.newDb = true; ls.wait = w.concat(ls.wait || []); if (w.length && !v) v = { list: [], at: 0, seq: 0, ack: [] }; }
+                merge(v || null); })
             .catch(() => { if (dead) return; if (n > 0) { setTimeout(() => !dead && read(n - 1), 400); return; } if (!B.ready) merge(null); }); // máy không có IndexedDB: chỉ dùng localStorage
         read(2);
         const late = setTimeout(() => { if (!dead && !B.ready) merge(null); }, 4000); // đọc quá lâu: vẫn cho làm việc, đọc được sau thì gộp sau
@@ -4228,6 +4269,46 @@ function App() {
     const srvData = useRef(null);
     const srvDb = useRef(null); // sổ máy chủ đã xác nhận (chưa gồm hàng chờ). Màn hình = srvDb + hàng chờ; bản lưu trên máy chỉ lưu srvDb
     const isAdminUser = () => !!(user && user.role === 'admin');
+    /* KHÔNG BÁO "ĐÃ LƯU" KHI CHƯA KHO NÀO GIỮ. Gọi sau mỗi lần xếp thao tác: before / after = hàng chờ trước và sau, saved = kết quả setOutbox.
+       Cả 2 kho đều hỏng: có mạng thì gửi thẳng, chờ máy chủ xác nhận; không có mạng thì rút lại nguyên nhóm, trả về false (ô nhập còn nguyên) và cho tải bản nháp.
+       Đã gửi mà chưa rõ kết quả thì không rút (có thể đã ghi): giữ trong hàng chờ và báo rõ. */
+    const [saving1, setSaving1] = useState(false);
+    const keepOrUndo = async (before, after, saved, dbSnap) => {
+        if (!isRemote || !outboxKey) return true;
+        const had = new Map(before.map(o => [o.qid, o])), mine = after.filter(o => had.get(o.qid) !== o), t0 = Date.now(); let kept = false;
+        mine.forEach(o => holdOps.current.add(o.qid)); // bộ nhớ trả lời chậm: gửi trước lúc biết kết quả thì mất mạng là rơi vào cảnh "không rõ đã ghi chưa"
+        try { kept = await saved; } finally { mine.forEach(o => holdOps.current.delete(o.qid)); }
+        if (kept && Date.now() - t0 > 40) { clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), 50); }
+        if (kept || !mine.length) return true; // chỉ bớt thao tác: không có gì mới để mất
+        const qs = new Set(mine.map(o => o.qid)), cur = () => outboxRef.current.filter(o => qs.has(o.qid)), clean = () => { const c = cur(); return c.length === mine.length && c.every(o => mine.includes(o) && !inflight.current.has(o.qid)); };
+        const nap = ms => new Promise(r => setTimeout(r, ms));
+        if (clean()) clearTimeout(retryTimer.current); // khoan gửi: chưa chắc có mạng thì đừng để lệnh rơi vào cảnh "không rõ đã ghi chưa"
+        if (!(leaseOk.current && !leaseOk.current())) { setSaving1(true);
+            try { if (clean()) await Promise.race([remoteCall(apiUrl, 'ping', {}), nap(8000).then(() => { throw new Error('mạng'); })]);
+                for (let i = 0; i < 120 && cur().length; i++) { if (!flushing.current && (clean() || Date.now() >= nextTry.current)) flush(); await nap(250); } } catch (e) { /* không tới được máy chủ */ }
+            setSaving1(false); if (!cur().length) return true; }
+        const draft = mine.slice();
+        if (clean()) {
+            const cut = before.filter(o => !after.some(x => x.qid === o.qid)), next = cut.concat(outboxRef.current.filter(o => !qs.has(o.qid) || had.has(o.qid)).map(o => qs.has(o.qid) ? had.get(o.qid) : o));
+            setOutbox(next); const d = applyOutbox(srvDb.current || dbSnap || liveDb.current, next); liveDb.current = d; setDb(d); if (next.some(o => !o.error)) retryLater();
+            askConfirm('CHƯA LƯU ĐƯỢC.\n\nBộ nhớ trên máy này đầy hoặc bị chặn, và lúc này không gửi được lên máy chủ, nên app không nhận phiếu vừa rồi để khỏi mất mà không ai biết.\n\nSố bạn vừa nhập còn nguyên trên ô nhập. Hãy có mạng lại hoặc dọn bớt bộ nhớ máy rồi bấm lưu lần nữa. Có thể tải bản nháp về để giữ.', 'Tải bản nháp').then(y => { if (y) saveDraft(draft); });
+            return false; }
+        askConfirm('CHƯA CHẮC ĐÃ LƯU.\n\nMáy này không giữ được phiếu (bộ nhớ đầy hoặc bị chặn) và máy chủ chưa xác nhận đã nhận. App đang gửi lại. ĐỪNG đóng app và đừng nhập lại phiếu này cho tới khi hết chữ báo đỏ. Nên tải bản nháp về để giữ.', 'Tải bản nháp').then(y => { if (y) saveDraft(draft); });
+        return true;
+    };
+    // Bản nháp phục hồi: file chứa nguyên các thao tác chưa gửi. Nạp lại thì dừng chờ bấm Thử lại; mã thao tác giữ nguyên nên máy chủ không ghi 2 lần
+    const saveDraft = list => { const f = { app: 'ban-hang', loai: 'hang-cho', ban: APP_BUILD, luc: new Date().toISOString(), tai_khoan: user && user.username, mo_ta: list.map(o => { try { return describeOp(o); } catch (e) { return o.action; } }), list };
+        const a = document.createElement('a'), url = URL.createObjectURL(new Blob([JSON.stringify(f, null, 1)], { type: 'application/json' })); a.href = url; a.download = `Ban_nhap_chua_gui_${todayStr()}.json`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); };
+    const loadDraft = async file => {
+        let f = null; try { f = JSON.parse(await file.text()); } catch (e) { /* báo bên dưới */ }
+        if (!f || f.loai !== 'hang-cho' || !Array.isArray(f.list)) { showToast('File này không phải bản nháp của app Bán Hàng', 'error'); return; }
+        if (f.tai_khoan !== user.username) { showToast(`Bản nháp này của tài khoản "${f.tai_khoan}" — hãy đăng nhập đúng tài khoản đó rồi nạp`, 'error'); return; }
+        const seen = new Set(outboxRef.current.map(o => o.qid).concat(obBox.current.ack)), add = f.list.filter(o => o && o.qid && o.action && !seen.has(o.qid) && (o.action === 'save' ? o.item && o.local && QUEUE_COLS.includes(o.collection) : o.action === 'remove' || o.action === 'review'))
+            .map(({ open, cancel, ...o }) => ({ ...o, sent: 1, hold: 1, error: 'Nạp từ bản nháp, chưa gửi. Xem phiếu này đã có trên sổ chưa: chưa có thì bấm Thử lại, có rồi thì bấm Bỏ.' }));
+        if (!add.length) { showToast('Bản nháp này không còn thao tác nào chưa gửi'); return; }
+        const b = outboxRef.current, p = setOutbox([...b, ...add]); if (!(await keepOrUndo(b, outboxRef.current, p))) return;
+        if (srvDb.current) setDb(applyOutbox(srvDb.current, outboxRef.current)); showToast(`Đã nạp ${add.length} thao tác, chờ bạn đối chiếu`);
+    };
     // Trạng thái cuối của cả nghiệp vụ phải khớp chứng từ liên quan (máy chủ cũng kiểm tra) — báo ngay, không chờ gửi
     const groupBookError = g => {
         if (!isAdminUser()) return null;
@@ -4236,12 +4317,14 @@ function App() {
     };
     const runGroup = async (fn, expect) => { // expect: { no, uid, ids } — các dòng của đơn mà người sửa đã thấy; máy chủ không ghi nếu đơn đã có dòng khác
         if (grpRef.current) return fn(); // đang trong 1 nhóm: dùng chung nhóm ngoài
+        if (!(await canHold())) return false;
+        if (grpRef.current) return fn();
         const g = { id: 'g' + newId(), snap: isRemote ? null : lsGet(LOCAL_DB_KEY), dbSnap: isRemote ? liveDb.current || dbRef.current : dbRef.current, expect: isAdminUser() ? expect : null };
         grpRef.current = g; let ok = false;
         try { ok = (await fn()) !== false; if (ok) { const e = groupBookError(g); if (e) { showToast(e, 'error'); ok = false; } } } catch (e) { ok = false; handleError(e); } finally { grpRef.current = null; }
         if (isRemote) {
             const mine = outboxRef.current.some(o => o.grp === g.id);
-            if (ok) { if (mine) { setOutbox(outboxRef.current.map(o => o.grp === g.id && o.open ? (({ open, ...r }) => r)(o) : o)); clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), 50); } }
+            if (ok) { if (mine) { const b = outboxRef.current.filter(o => o.grp !== g.id), p = setOutbox(outboxRef.current.map(o => o.grp === g.id && o.open ? (({ open, ...r }) => r)(o) : o)); clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), 50); if (!(await keepOrUndo(b, outboxRef.current, p, g.dbSnap))) return false; } }
             else if (mine) { setOutbox(outboxRef.current.filter(o => o.grp !== g.id)); const d = applyOutbox(srvDb.current || g.dbSnap, outboxRef.current); liveDb.current = d; setDb(d); loadAll(true, true); }
         } else if (!ok && g.snap != null) { lsSet(LOCAL_DB_KEY, g.snap); await loadAll(true); }
         return ok;
@@ -4259,6 +4342,8 @@ function App() {
             const res = await api('getAll', !isRemote ? {} : force === true ? { force: true } : { ver: verRef.current });
             if (res.lockDate !== undefined) setLockDate(res.lockDate || '');
             if (res.histErr !== undefined) setHistErr(res.histErr || '');
+            if (res.noteErr !== undefined) setNoteErr(res.noteErr || null);
+            if (res.loginHot !== undefined) setLoginHot(res.loginHot || '');
             if (res.pushFull !== undefined) setPushFull(!!res.pushFull);
             if (res.viewOn !== undefined) setViewOn(!!res.viewOn);
             if (res.same) { setLastSync(new Date().toLocaleTimeString('vi-VN')); setLoaded(true); } // không có gì mới: không tải, không vẽ lại
@@ -4339,10 +4424,11 @@ function App() {
     const queueOp = op => {
         if (op.grp && grpRef.current && grpRef.current.expect) { op = { ...op, expect: grpRef.current.expect }; grpRef.current.expect = null; }
         // Thao tác trong nhóm mang dấu "open" cho tới khi cả nhóm xếp xong (runGroup) — chưa xong thì không bao giờ được gửi
-        setOutbox([...outboxRef.current, { qid: newQid(), queuedAt: new Date().toISOString(), ...op, ...(op.grp ? { open: 1 } : {}) }]);
-        if (op.grp) return; // trong nhóm: gửi khi cả nhóm đã xếp xong (runGroup)
+        const b = outboxRef.current, p = setOutbox([...b, { qid: newQid(), queuedAt: new Date().toISOString(), ...op, ...(op.grp ? { open: 1 } : {}) }]);
+        if (op.grp) return Promise.resolve(true); // trong nhóm: gửi, và xét đã lưu chắc chưa, khi cả nhóm đã xếp xong (runGroup)
         clearTimeout(retryTimer.current);
         retryTimer.current = setTimeout(() => flush(), 400); // chờ 0,4 giây để gom các phiếu nhập liên tiếp
+        return keepOrUndo(b, outboxRef.current, p); // false = chưa giữ được ở đâu, đã rút lại
     };
 
     // Gửi 1 đợt thao tác bằng 1 lần gọi "batch" (máy chủ ghi nguyên nhóm). Máy chủ bản cũ: KHÔNG gửi từng thao tác (sẽ phá nhóm) — giữ hàng chờ, báo cập nhật Code.gs.
@@ -4403,7 +4489,7 @@ function App() {
         if (!obBox.current.ready) return; // chưa đọc xong hàng chờ cũ
         if (outboxRef.current.some(o => o.cancel === 1) && !(await settleDrops())) return;
         const openG = grpRef.current ? grpRef.current.id : null, errG = new Set(outboxRef.current.filter(o => o.error && o.grp).map(o => o.grp));
-        const ready = outboxRef.current.filter(o => !o.error && !o.open && !o.cancel && !(o.grp && (o.grp === openG || errG.has(o.grp))));
+        const ready = outboxRef.current.filter(o => !o.error && !o.open && !o.cancel && !holdOps.current.has(o.qid) && !(o.grp && (o.grp === openG || errG.has(o.grp))));
         if (!ready.length) { setSyncState('idle'); return; }
         flushing.current = true; setSyncState('syncing');
         const batch = [];
@@ -4518,7 +4604,7 @@ function App() {
             peeking = false;
         };
         const onPush = e => { if (e.data && e.data.type === 'CO_MOI') pull(); };
-        const SW = typeof navigator !== 'undefined' && navigator.serviceWorker; if (SW) SW.addEventListener('message', onPush);
+        const SW = swOf(); if (SW) SW.addEventListener('message', onPush);
         const iv = setInterval(() => {
             if (outboxRef.current.some(o => !o.error)) { if (Date.now() >= nextTry.current) flush(); return; }
             if (flushing.current) return;
@@ -4544,6 +4630,7 @@ function App() {
         const now = ((liveDb.current || db)[col] || []).find(x => String(x.id) === s.id); return s.sig !== sigOf(now); };
     const saveItem = async (col, item) => {
         if (viewOnly) { showToast('Tài khoản chỉ xem — không được chỉnh sửa', 'error'); return null; }
+        if (!grpRef.current && isRemote && holdTab.current && !(await canHold())) return null;
         if (item.id && staleForm(col, item.id)) { showToast('Phiếu này vừa được sửa hoặc xóa ở nơi khác sau khi bạn mở — chưa lưu. Hãy đóng ô sửa rồi mở lại để thấy số mới nhất.', 'error'); return null; }
         if (isRemote && QUEUE_COLS.includes(col)) {
             // Lưu tức thì trên máy, gửi nền. Kiểm tra giống máy chủ để hạn chế lỗi khi gửi.
@@ -4582,12 +4669,12 @@ function App() {
             setDb(prev => ({ ...prev, [col]: upsertArr(prev[col], { ...local, _sync: 'pending' }) }));
             liveDb.current = { ...D, [col]: upsertArr(D[col], { ...local, _sync: 'pending' }) };
             // Sửa lại phiếu còn nằm trong hàng chờ (chưa gửi) => thay luôn thao tác cũ
-            const stale = twice ? null : outboxRef.current.find(o => o.action === 'save' && o.collection === col && String(o.local.id) === rec.id && !inflight.current.has(o.qid) && !o.sent && (o.grp || '') === grp);
+            let kept = true; const stale = twice ? null : outboxRef.current.find(o => o.action === 'save' && o.collection === col && String(o.local.id) === rec.id && !inflight.current.has(o.qid) && !o.sent && (o.grp || '') === grp);
             if (stale) {
-                setOutbox(outboxRef.current.map(o => o.qid === stale.qid ? { ...o, item: { ...send, ...(o.item && o.item._base !== undefined ? { _base: o.item._base } : {}) }, local, error: '' } : o));
-                if (!grp) { clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), 400); }
-            } else queueOp({ action: 'save', collection: col, item: send, local, ...(grp ? { grp } : {}), isNew: !existing || outboxRef.current.some(o => o.action === 'save' && o.isNew && String(o.local.id) === rec.id) });
-            return local;
+                const b = outboxRef.current, p = setOutbox(b.map(o => o.qid === stale.qid ? { ...o, item: { ...send, ...(o.item && o.item._base !== undefined ? { _base: o.item._base } : {}) }, local, error: '' } : o));
+                if (!grp) { clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), 400); kept = await keepOrUndo(b, outboxRef.current, p); }
+            } else kept = await queueOp({ action: 'save', collection: col, item: send, local, ...(grp ? { grp } : {}), isNew: !existing || outboxRef.current.some(o => o.action === 'save' && o.isNew && String(o.local.id) === rec.id) });
+            return kept ? local : null;
         }
         { const ex0 = (db[col] || []).find(x => String(x.id) === String(item.id)); const le = lockedErr(col, item, bookedOnly(ex0)); if (le) { showToast(le, 'error'); return null; }
           if (col === 'payments') { const D = JSON.parse(lsGet(LOCAL_DB_KEY) || 'null') || db, e = nhapOwnerError(D.records, buildLinks(D), { ...(ex0 || {}), ...item }); if (e) { showToast(e, 'error'); return null; } }
@@ -4603,6 +4690,7 @@ function App() {
 
     const removeItem = async (col, id, confirmText, silent) => {
         if (viewOnly) { showToast('Tài khoản chỉ xem — không được chỉnh sửa', 'error'); return false; }
+        if (!grpRef.current && isRemote && holdTab.current && !(await canHold())) return false;
         { const t0 = ((liveDb.current || db)[col] || []).find(x => String(x.id) === String(id)), le = lockedErr(col, bookedOnly(t0)); if (le) { showToast(le, 'error'); return false; } }
         // Phiếu hs- / hx- đi kèm dòng đơn: chỉ sửa, xóa cùng đơn
         if (col === 'records' && /^h[sx]-/.test(String(id)) && !grpRef.current) { const x = records.find(r => String(r.id) === String(id)), n = x && x.holdOrder; showToast(`Phiếu này đi kèm đơn ${n || 'bán từ hàng nhân viên đang cầm'} — hãy sửa hoặc xóa đơn đó, app tự điều chỉnh phiếu này.`, 'error'); return false; }
@@ -4616,11 +4704,12 @@ function App() {
         if (isRemote && QUEUE_COLS.includes(col)) {
             const grp = grpRef.current ? grpRef.current.id : '';
             const mine = outboxRef.current.filter(o => o.action === 'save' && o.collection === col && String(o.local.id) === String(id));
-            const neverSent = mine.length && mine.some(o => o.isNew) && !mine.some(o => o.sent || inflight.current.has(o.qid)) && mine.every(o => (o.grp || '') === grp);
+            let kept = true; const neverSent = mine.length && mine.some(o => o.isNew) && !mine.some(o => o.sent || inflight.current.has(o.qid)) && mine.every(o => (o.grp || '') === grp);
             if (neverSent) setOutbox(outboxRef.current.filter(o => !mine.includes(o))); // chưa lên Sheet => chỉ cần bỏ khỏi hàng chờ
-            else queueOp({ action: 'remove', collection: col, id: String(id), at: verOf(((liveDb.current || db)[col] || []).find(x => String(x.id) === String(id))), ...(grp ? { grp } : {}) });
+            else kept = queueOp({ action: 'remove', collection: col, id: String(id), at: verOf(((liveDb.current || db)[col] || []).find(x => String(x.id) === String(id))), ...(grp ? { grp } : {}) });
             setDb(prev => ({ ...prev, [col]: (prev[col] || []).filter(x => String(x.id) !== String(id)) }));
             { const D = liveDb.current || db; liveDb.current = { ...D, [col]: (D[col] || []).filter(x => String(x.id) !== String(id)) }; }
+            if (!(await kept)) return false;
             if (!silent) showToast('Đã xóa!');
             return true;
         }
@@ -5283,6 +5372,7 @@ function App() {
         return bad; };
     const doReview = async (items, decision, reason) => {
         if (!items.length) return false;
+        if (!grpRef.current && isRemote && holdTab.current && !(await canHold())) return false;
         const D0 = liveDb.current || db;
         if (decision === 'approve') { const bad = items.map(it => lockedErr(it.collection, (D0[it.collection] || []).find(x => String(x.id) === String(it.id)))).find(Boolean); if (bad) { showToast(bad, 'error'); return false; } }
         if (decision === 'approve') { const e = Object.values(reviewHeld(items, freshDb()))[0]; if (e) { showToast(e, 'error'); return false; } }
@@ -5294,8 +5384,7 @@ function App() {
         if (isRemote) {
             setDb(prev => { const n = { ...prev }; items.forEach(it => { n[it.collection] = (n[it.collection] || []).map(x => String(x.id) === String(it.id) ? { ...x, ...patch, _sync: 'pending' } : x); }); return n; });
             { const n = { ...(liveDb.current || db) }; items.forEach(it => { n[it.collection] = (n[it.collection] || []).map(x => String(x.id) === String(it.id) ? { ...x, ...patch, _sync: 'pending' } : x); }); liveDb.current = n; }
-            queueOp({ action: 'review', items, decision, reason: reason || '', patch, ...(grpRef.current ? { grp: grpRef.current.id } : {}) });
-            return true;
+            return queueOp({ action: 'review', items, decision, reason: reason || '', patch, ...(grpRef.current ? { grp: grpRef.current.id } : {}) });
         }
         setBusy(true);
         try {
@@ -5335,7 +5424,7 @@ function App() {
     useEffect(() => { if (!canPush || !session) { setPushSt(''); return; }
         let dead = false; const put = x => { if (!dead) setPushSt(x); };
         (async () => {
-            if (!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined') { put(isIos() && !asApp() ? 'ios' : 'none'); return; }
+            if (!swOf() || !('PushManager' in window) || typeof Notification === 'undefined') { put(isIos() && !asApp() ? 'ios' : 'none'); return; }
             if (Notification.permission === 'denied') { put('denied'); return; }
             if (Notification.permission !== 'granted' || lsGet(PUSH_OFF)) { put('off'); return; }
             try { await pushAsk(); put('on'); } // mỗi lần mở app: gắn máy này với đúng người đang đăng nhập
@@ -5426,7 +5515,7 @@ function App() {
     // Bấm vào thông báo của máy: mở đúng màn hình
     useEffect(() => { const go = t => { if (t && tabRef.current(t)) setActiveTab(t); };
         try { const u = new URL(location.href), t = u.searchParams.get('mo'); if (t && loaded) { u.searchParams.delete('mo'); history.replaceState(null, '', u.href); go(t); } } catch (e) { }
-        const SW = navigator.serviceWorker, on = e => { if (e.data && e.data.type === 'MO') go(e.data.tab); };
+        const SW = swOf(), on = e => { if (e.data && e.data.type === 'MO') go(e.data.tab); };
         if (!SW) return; SW.addEventListener('message', on); return () => SW.removeEventListener('message', on); }, [loaded]);
     const tabRef = useRef(null); tabRef.current = t => (t === 'duyet' && isAdmin) || (t === 'nvgiao' && !!user && user.role === 'giaohang');
     const ding = () => { try { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; const ac = new C(), o = ac.createOscillator(), g = ac.createGain();
@@ -5706,6 +5795,7 @@ function App() {
         try { const r = await api('setLock', { lockDate: d }); setLockDate(r.lockDate || ''); setLockDraft(''); showToast(d ? `Đã khóa sổ đến hết ngày ${fmtDayVN2(d)}` : 'Đã mở khóa sổ'); if (isRemote) loadAll(true); }
         catch (e) { handleError(e); } finally { setBusy(false); }
     };
+    const unlockLogin = async () => { setBusy(true); try { await api('unlockLogin', {}); setLoginHot(''); showToast('Đã mở khóa đăng nhập'); } catch (e) { handleError(e); } finally { setBusy(false); } };
     const revokeOthers = async () => {
         if (!(await askConfirm('Đăng xuất tài khoản chủ cửa hàng và tài khoản chỉ xem trên MỌI MÁY KHÁC (máy này vẫn giữ)? Dùng khi mất điện thoại hoặc nghi lộ mật khẩu.', 'Đăng xuất máy khác'))) return;
         try { const r = await api('revokeSessions', { scope: 'others' }); showToast(`Đã đăng xuất ${r.count || 0} phiên trên máy khác`); } catch (e) { handleError(e); }
@@ -6171,7 +6261,7 @@ function App() {
                             x.xnv ? h('span', null, 'NV giữ ', h('b', { className: 'text-rose-700' }, '−' + dayText(x.xnv))) : null,
                             W && x.ckIn ? h('span', null, 'Chuyển đến +' + dayText(x.ckIn)) : null,
                             W && x.ckOut ? h('span', null, 'Chuyển đi −' + dayText(x.ckOut)) : null),
-                        W == null && multiWh ? h('div', { className: 'flex flex-wrap gap-1.5 mt-1.5 [&_span]:whitespace-normal' }, warehouses.map((w, k) => x.byWh[k] ? h('span', { key: w.id }, whBadge(L, w.id, `${w.name}: ${dayText(x.byWh[k])}`)) : null)) : null))
+                        W == null && multiWh ? h('div', { className: 'flex flex-wrap gap-1.5 mt-1.5 [&_span]:whitespace-normal' }, warehouses.map((w, k) => x.byWh[k] ? h('span', { key: w.id }, whBadge(L, w.id, `${w.name}: ${dayText(x.byWh[k])}`.replace(/ (quả|dây)/g, '\u00a0$1'))) : null)) : null))
                         : oTrong('fa-box-open', 'Chưa có hàng nào trong kho')),
                 sqHidden['khoTon'] ? null : h('div', { className: 'ds-bang hidden lg:block' }, table([['Loại Hàng'], [S ? (isDay ? 'Tồn Đầu Ngày' : 'Tồn Đầu Kỳ') : 'Tồn Đầu', 'text-right'], ['Nhập / Trả Về', 'text-right'], ['Xuất', 'text-right']]
                        .concat(W ? [['Chuyển Đến', 'text-right'], ['Chuyển Đi', 'text-right']] : multiWh ? warehouses.map(w => ['Cuối: ' + w.name, 'text-right']) : [])
@@ -8923,7 +9013,11 @@ function App() {
                 h('div', { className: 'space-y-2 text-sm text-slate-600' },
                     h('p', null, 'Đồng bộ lần cuối: ', h('b', null, lastSync || '-')),
                     histErr ? h('p', { className: 'p-2.5 rounded-xl bg-rose-50 text-rose-700 font-semibold' }, `Có lần sửa / xóa không ghi được vào trang Lịch sử sửa xóa (gần nhất: ${histErr}). Số liệu vẫn đúng. Dòng lịch sử được giữ ở trang ẩn "_cho_lich_su" và tự ghi bù ở lần ghi sổ sau.`) : null,
+                    noteErr ? h('p', { className: 'p-2.5 rounded-xl bg-amber-50 text-amber-900 font-semibold' }, `${fmt(noteErr.n)} thông báo không gửi tới máy được (gần nhất: ${noteErr.at}). Phiếu vẫn nằm đủ trong sổ, chỉ thiếu tin báo.`) : null,
+                    isAdmin && loginHot ? h('div', { className: 'p-2.5 rounded-xl bg-amber-50 text-amber-900 space-y-2' }, h('p', { className: 'font-semibold' }, `Có người nhập sai mật khẩu nhiều lần (${loginHot}), máy lạ đang bị tạm khóa đăng nhập 15 phút. Nếu là người của cửa hàng thì mở khóa.`),
+                        h('button', { type: 'button', disabled: busy, onClick: unlockLogin, className: 'px-4 py-2 bg-blue-700 text-white rounded-xl font-bold text-sm' }, 'Mở khóa đăng nhập')) : null,
                     h('p', null, 'Phiên bản: ', h('b', null, APP_BUILD)),
+                    isRemote && !viewOnly ? h('button', { type: 'button', onClick: () => setSyncPanel(true), className: 'text-sm font-bold text-blue-700 underline' }, 'Hàng chờ gửi đi') : null,
                     isAdmin ? (() => { const ds = doiSoatOf(); // chỗ lệch có sẵn trong sổ: chỉ liệt kê, app không tự sửa
                         return !ds.length ? h('p', null, 'Đối soát sổ: ', h('b', { className: 'text-emerald-700' }, 'chứng từ khớp nhau')) : h('div', { className: 'p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1', role: 'region', 'aria-label': 'Đối soát sổ' },
                             h('b', { className: 'block' }, `Đối soát sổ: ${ds.length} chỗ cần xem lại`),
@@ -9008,7 +9102,9 @@ function App() {
                 h('td', { className: 'p-3 text-center whitespace-nowrap' },
                     o.error ? h('button', { onClick: () => retrySync(o.qid), className: 'px-2.5 py-1 bg-blue-700 text-white rounded-lg font-bold text-xs mr-1' }, o.cancel ? 'Hỏi lại' : o.conflict ? 'Ghi đè' : 'Thử lại') : null,
                     o.cancel === 1 ? null : h('button', { onClick: () => dropSync(o.qid), className: 'px-2.5 py-1 bg-rose-100 text-rose-700 rounded-lg font-bold text-xs' }, o.cancel ? 'Đã đối chiếu' : 'Bỏ'))))),
-            h('div', { className: 'flex justify-end gap-2' },
+            h('div', { className: 'flex flex-wrap justify-end gap-2' },
+                outbox.length ? h('button', { type: 'button', onClick: () => saveDraft(outboxRef.current), className: 'px-4 py-2 bg-slate-100 rounded-xl font-bold text-sm' }, 'Tải bản nháp') : null,
+                h('label', { className: 'px-4 py-2 bg-slate-100 rounded-xl font-bold text-sm cursor-pointer' }, 'Nạp bản nháp', h('input', { type: 'file', accept: '.json,application/json', className: 'hidden', 'aria-label': 'Nạp bản nháp', onChange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadDraft(f); } })),
                 errorOps ? h('button', { onClick: () => retrySync(), className: 'px-4 py-2 bg-blue-700 text-white rounded-xl font-bold text-sm' }, 'Thử lại tất cả') : null,
                 h('button', { onClick: () => flush(), className: 'px-4 py-2 bg-slate-100 rounded-xl font-bold text-sm' }, 'Gửi ngay')))) : null;
 
@@ -9052,7 +9148,7 @@ function App() {
             topBar,
             bellBanner(),
             toast.show ? h('div', { className: `fixed top-5 right-5 z-[80] max-w-sm px-5 py-4 rounded-xl shadow-2xl text-white font-semibold ${toast.type === 'error' ? 'bg-red-600' : 'bg-emerald-600'}` }, toast.message) : null,
-            busy ? h(BusyPill) : null,
+            busy || saving1 ? h(BusyPill) : null,
             isHome ? renderHome() : currentTab ? tabRenderers[currentTab.id]() : null,
             syncPill()
         ),
@@ -9060,10 +9156,14 @@ function App() {
         tabBlocked ? h('div', { role: 'alertdialog', 'aria-label': 'App đang mở ở cửa sổ khác', className: 'fixed inset-0 z-[60] bg-slate-900/80 flex items-center justify-center p-4' },
             h('div', { className: 'bg-white rounded-2xl shadow-2xl p-6 w-full max-w-md space-y-4 text-center' },
                 h('i', { className: 'fas fa-clone text-4xl text-amber-500' }),
+                tabBlocked === 'nolock' ? h(React.Fragment, null,
+                    h('h3', { className: 'text-[15px] font-bold text-slate-800' }, 'Trình duyệt này chỉ xem được'),
+                    h('p', { className: 'text-sm text-slate-600' }, 'Trình duyệt quá cũ hoặc đang chặn bộ nhớ, app không chắc có cửa sổ nào khác đang mở nên không cho ghi, tránh mất phiếu chưa gửi. Hãy cập nhật trình duyệt (hoặc tắt chế độ ẩn danh) rồi mở lại.'),
+                    h('button', { type: 'button', onClick: () => setTabBlocked(false), className: 'w-full py-3 rounded-xl bg-blue-700 text-white font-bold' }, 'Chỉ xem')) : h(React.Fragment, null,
                 h('h3', { className: 'text-[15px] font-bold text-slate-800' }, 'App đang mở ở cửa sổ khác'),
                 h('p', { className: 'text-sm text-slate-600' }, `Tài khoản ${(session && session.user && (session.user.fullName || session.user.username)) || ''} đang mở Bán Hàng ở một tab / cửa sổ khác trên máy này. Để không lẫn phiếu chưa gửi, mỗi lúc chỉ dùng 1 cửa sổ.`),
-                h('button', { type: 'button', onClick: () => takeTab.current && takeTab.current(), className: 'w-full py-3 rounded-xl bg-blue-700 text-white font-bold' }, 'Dùng ở đây'),
-                h('p', { className: 'text-xs text-slate-500' }, 'Cửa sổ kia sẽ tự dừng. Hoặc đóng tab này và quay lại cửa sổ kia.'))) : null,
+                h('button', { type: 'button', disabled: tabBlocked === 'take', onClick: () => takeTab.current && takeTab.current(), className: 'w-full py-3 rounded-xl bg-blue-700 text-white font-bold' }, tabBlocked === 'take' ? 'Đang chuyển sang đây…' : 'Dùng ở đây'),
+                h('p', { className: 'text-xs text-slate-500' }, 'Cửa sổ kia sẽ tự dừng. Hoặc đóng tab này và quay lại cửa sổ kia.')))) : null,
         retBoxModal(), // khách trả hàng (mở từ hộp xem đơn ở mọi tab)
         dialogView(),
 
@@ -9142,7 +9242,7 @@ function App() {
 const root = ReactDOM.createRoot(document.getElementById('root'));
 Promise.race([findIdbPending().catch(() => { }), new Promise(r => setTimeout(r, 1500))]).then(() => root.render(h(App)));
 // Mở được khi không có mạng: đăng ký sw.js (đặt cùng thư mục với index.html). Không có file / chạy file trên máy => bỏ qua
-if ('serviceWorker' in navigator && /^(https:|http:\/\/(localhost|127\.0\.0\.1))/.test(location.href)) {
+if (swOf() && /^(https:|http:\/\/(localhost|127\.0\.0\.1))/.test(location.href)) {
     navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'BAN_LUU') { window.__banLuu = 1; window.dispatchEvent(new Event('bh-ban-luu')); } });
     window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { }); });
 }
