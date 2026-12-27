@@ -77,6 +77,8 @@ self.addEventListener('fetch', e => {
 /* ---------- THÔNG BÁO ĐẨY (bh-1.31) ----------
    Máy chủ gửi { t: tiêu đề, b: nội dung, tag, tab }. Đang dùng app: chỉ nhắn app tải ngay (app tự hiện chuông trong app).
    iPhone / Safari: lần nào cũng phải hiện thông báo, không thì Apple thu quyền. */
+const BAN = 'tb2'; // khớp SW_BAN trong index.html: app hỏi để biết máy đã có bản nhận thông báo mới chưa
+self.addEventListener('message', e => { if (e.data && e.data.type === 'HOI_BAN' && e.ports[0]) e.ports[0].postMessage({ ban: BAN }); });
 self.addEventListener('push', e => {
   let d = {}; try { d = e.data ? e.data.json() : {}; } catch (x) {}
   e.waitUntil((async () => {
@@ -84,7 +86,9 @@ self.addEventListener('push', e => {
     cs.forEach(c => c.postMessage({ type: 'CO_MOI' }));
     let apple = false; try { const s = await self.registration.pushManager.getSubscription(); apple = !!s && /push\.apple\.com/.test(s.endpoint); } catch (x) {}
     if (!apple && d.tag !== 'thu' && cs.some(c => c.focused && /\/(index\.html)?$/.test(new URL(c.url).pathname))) return; // trang khác cùng địa chỉ (demo.html…) đang mở thì vẫn báo
-    await self.registration.showNotification(d.t || 'Bán Hàng', { body: d.b || '', tag: d.tag || 'bh', renotify: true, icon: './icon-192.png', vibrate: [120, 60, 120], data: { tab: d.tab || '' } });
+    const bao = x => cs.forEach(c => c.postMessage(Object.assign({ type: 'DA_HIEN', tag: d.tag || '' }, x))); // cho nút Gửi thử biết máy đã nhận
+    try { await self.registration.showNotification(d.t || 'Bán Hàng', { body: d.b || '', tag: d.tag || 'bh', renotify: true, icon: './icon-192.png', vibrate: [120, 60, 120], data: { tab: d.tab || '' } }); bao({ ok: true }); }
+    catch (x) { bao({ ok: false, msg: String((x && x.message) || x) }); throw x; }
   })());
 });
 self.addEventListener('notificationclick', e => {

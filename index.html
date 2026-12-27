@@ -1481,7 +1481,7 @@ function LogoMark({ size = 40 }) {
 const DEMO_MODE = false;
 const TEST_BUILD = false;
 const EGGS_PER_DAY = 300;
-const APP_BUILD = 'bh-1.31'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const APP_BUILD = 'bh-1.32'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
 const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
 const APP_API = 'bh-1.23'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
@@ -5277,22 +5277,43 @@ function App() {
         try {
             const p = await Notification.requestPermission(); // phải gọi ngay khi bấm nút (iPhone bắt buộc)
             if (p !== 'granted') { setPushSt(p === 'denied' ? 'denied' : 'off'); showToast('Chưa cho phép thông báo trên máy này', 'error'); return; }
-            const sub = await pushAsk(); lsDel(PUSH_OFF); setPushSt('on');
+            await swMoi(); const sub = await pushAsk(); lsDel(PUSH_OFF); setPushSt('on');
             await tryPush(sub);
         } catch (e) { if (/Hành động không hợp lệ/.test(e.message || '')) setPushSt('old'); showToast('Chưa bật được thông báo: ' + (e.message || 'lỗi không rõ'), 'error'); }
         finally { setPushBusy(false); }
     };
-    const tryPush = async sub0 => { const sub = sub0 || await (await swReady()).pushManager.getSubscription(); if (!sub) throw new Error('Máy này chưa đăng ký');
-        const r = await api('pushTest', { endpoint: sub.endpoint });
-        if (r.code >= 200 && r.code < 300) showToast('Đã gửi thông báo thử tới máy này');
-        else showToast(r.code ? `Máy chủ thông báo từ chối (mã ${r.code}${r.msg ? ': ' + r.msg : ''})` : 'Máy chủ chưa được cấp quyền gửi thông báo — chạy hàm batThongBao trong Apps Script', 'error'); };
+    // Gửi thử: không chỉ tin mã trả lời của Google mà chờ chính máy này báo đã nhận (sw.js nhắn DA_HIEN). Không nhận được thì đăng ký lại 1 lần rồi gửi lại.
+    const [pushMsg, setPushMsg] = useState(null); // { ok, text } kết quả gửi thử lần gần nhất
+    const SW_BAN = 'tb2'; // phải khớp BAN trong sw.js; chỉ đổi khi sửa phần nhận thông báo
+    const swBan = reg => new Promise(ok => { const w = reg.active; if (!w) return ok(''); const c = new MessageChannel(), t = setTimeout(() => ok(''), 1500); c.port1.onmessage = e => { clearTimeout(t); ok(String((e.data && e.data.ban) || '')); }; w.postMessage({ type: 'HOI_BAN' }, [c.port2]); });
+    const swMoi = async () => { // phần nhận thông báo (sw.js) trên máy còn là bản cũ => tải bản mới rồi mới đăng ký / gửi thử
+        const reg = await swReady(); let b = await swBan(reg);
+        if (b !== SW_BAN) { try { await reg.update(); } catch (e) { } for (let i = 0; i < 12 && b !== SW_BAN; i++) { await new Promise(ok => setTimeout(ok, 700)); b = await swBan(reg); } }
+        return { reg, ban: b }; };
+    const tryPush = async sub0 => {
+        setPushMsg(null); const { reg, ban } = await swMoi(); let sub = sub0 || await reg.pushManager.getSubscription(); if (!sub) throw new Error('Máy này chưa đăng ký');
+        const lan = async () => { let nhan = null; const on = e => { if (e.data && e.data.type === 'DA_HIEN' && e.data.tag === 'thu') nhan = e.data; }; navigator.serviceWorker.addEventListener('message', on);
+            try { const r = await api('pushTest', { endpoint: sub.endpoint });
+                if (!(r.code >= 200 && r.code < 300)) return { quyen: !r.code, loi: r.code ? `Máy chủ thông báo từ chối (mã ${r.code}${r.msg ? ': ' + r.msg : ''})` : 'Máy chủ chưa được cấp quyền gửi thông báo — chạy hàm batThongBao trong Apps Script' };
+                for (let i = 0; i < 50 && !nhan; i++) await new Promise(ok => setTimeout(ok, 200));
+                return { nhan };
+            } finally { navigator.serviceWorker.removeEventListener('message', on); } };
+        let k = await lan(), lai = false;
+        if (!k.quyen && !k.nhan) { lai = true; // đăng ký cũ hỏng: bỏ, xin địa chỉ mới, gửi lại
+            await api('pushOff', { endpoint: sub.endpoint }).catch(() => { }); await sub.unsubscribe().catch(() => { }); sub = await pushAsk(); k = await lan(); }
+        const gio = new Date().toTimeString().slice(0, 5), may = `${APP_BUILD} / ${ban || 'cũ'} / ${asApp() ? 'biểu tượng' : 'trình duyệt'} / ${Notification.permission}${lai ? ' / đã đăng ký lại' : ''}`;
+        if (k.loi) { setPushMsg({ ok: false, text: `${k.loi}. (${gio}, ${may})` }); showToast(k.loi, 'error'); return; }
+        if (k.nhan && k.nhan.ok) { setPushMsg({ ok: true, text: `Máy đã nhận thông báo thử lúc ${gio}. Nếu không thấy hiện ra, máy đang ẩn thông báo: mở Cài đặt của máy, mục Thông báo, bật cho Bán Hàng và cho trình duyệt đang dùng.` }); showToast('Máy đã nhận thông báo thử'); return; }
+        let tai = ''; try { await reg.showNotification('Bán Hàng', { body: 'Thử hiện thông báo ngay trên máy này.', tag: 'thu-may', icon: './icon-192.png' }); } catch (e) { tai = '; máy không cho hiện: ' + (e.message || e.name); }
+        setPushMsg({ ok: false, text: `Google đã nhận thông báo nhưng máy này ${k.nhan ? 'không hiện được: ' + (k.nhan.msg || 'lỗi không rõ') : 'chưa nhận được sau 2 lần gửi'}. Hãy chụp ô này gửi người làm app. (${gio}, ${may}${tai})` });
+        showToast('Máy này chưa nhận được thông báo', 'error'); };
     const testPush = async () => { setPushBusy(true); try { await tryPush(); } catch (e) { showToast(e.message || 'Không gửi thử được', 'error'); } finally { setPushBusy(false); } };
     const turnPushOff = async () => { setPushBusy(true); lsSet(PUSH_OFF, '1');
         try { const sub = await (await swReady()).pushManager.getSubscription(); if (sub) { await api('pushOff', { endpoint: sub.endpoint }).catch(() => { }); await sub.unsubscribe(); } } catch (e) { }
-        setPushSt('off'); setPushBusy(false); showToast('Đã tắt thông báo trên máy này'); };
+        setPushMsg(null); setPushSt('off'); setPushBusy(false); showToast('Đã tắt thông báo trên máy này'); };
     // home: ô nhắc ở trang chủ (đã bật thì ẩn, bấm "Để sau" thì 7 ngày sau mới nhắc lại); không có home: ô trong Cài Đặt
     const pushBox = home => {
-        if (!canPush || !pushSt || (home && (pushOn || pushSt === 'none' || pushSt === 'old' || pushLater))) return null;
+        if (!canPush || !pushSt || (home && ((pushOn && !(pushMsg && !pushMsg.ok)) || pushSt === 'none' || pushSt === 'old' || pushLater))) return null;
         const nv = user.role === 'giaohang', what = nv ? 'có đơn mới cần giao, phiếu được duyệt hoặc bị từ chối' : 'nhân viên báo giao xong, tạo đơn hoặc gửi phiếu chờ duyệt';
         const T = { on: 'Đang bật trên máy này.', off: `Máy sẽ báo ngay khi ${what}, kể cả khi đã đóng app.`,
             ios: 'iPhone chỉ báo được khi app nằm trên màn hình chính: mở trang này bằng Safari, bấm nút Chia sẻ, chọn "Thêm vào MH chính", mở app từ biểu tượng mới rồi bấm Bật thông báo.',
@@ -5301,12 +5322,13 @@ function App() {
         const btn = (t, f, c) => h('button', { type: 'button', disabled: pushBusy, onClick: f, className: `min-h-[40px] px-3.5 py-2 rounded-xl text-sm font-bold disabled:opacity-60 ${c}` }, t);
         return h('div', { role: 'region', 'aria-label': 'Thông báo trên máy này', className: `${CARD} p-3.5 lg:p-4 space-y-3 min-w-0` },
             h('div', null, h('h3', { className: 'text-[15px] font-bold text-slate-800' }, h('i', { className: 'fas fa-bell mr-2 text-amber-600' }), 'Thông báo trên máy này'),
-                h('p', { className: 'text-sm text-slate-600 mt-1' }, T)),
+                h('p', { className: 'text-sm text-slate-600 mt-1' }, T),
+                pushBusy && pushOn ? h('p', { role: 'status', className: 'text-sm font-semibold text-slate-700 mt-2' }, 'Đang gửi thử và chờ máy nhận, tối đa khoảng nửa phút…') : pushMsg ? h('p', { role: 'status', className: `text-sm font-semibold mt-2 break-words ${pushMsg.ok ? 'text-emerald-700' : 'text-red-700'}` }, pushMsg.text) : null),
             pushSt === 'off' || pushOn || home ? h('div', { className: 'flex flex-wrap gap-2' },
                 pushSt === 'off' ? btn(pushBusy ? 'Đang bật…' : 'Bật thông báo', turnPushOn, 'bg-blue-700 text-white') : null,
                 pushOn ? btn('Gửi thử', testPush, 'bg-blue-700 text-white') : null,
                 pushOn ? btn('Tắt', turnPushOff, 'bg-slate-100 text-slate-600') : null,
-                home ? btn('Để sau', () => { lsSet('bh_push_later', String(Date.now() + 7 * 86400000)); setPushLater(true); }, 'bg-slate-100 text-slate-600') : null) : null);
+                home ? btn(pushOn ? 'Đóng' : 'Để sau', () => { if (pushOn) { setPushMsg(null); return; } lsSet('bh_push_later', String(Date.now() + 7 * 86400000)); setPushLater(true); }, 'bg-slate-100 text-slate-600') : null) : null);
     };
     // Bấm vào thông báo của máy: mở đúng màn hình
     useEffect(() => { const go = t => { if (t && tabRef.current(t)) setActiveTab(t); };
@@ -9022,7 +9044,7 @@ Promise.race([findIdbPending().catch(() => { }), new Promise(r => setTimeout(r, 
 // Mở được khi không có mạng: đăng ký sw.js (đặt cùng thư mục với index.html). Không có file / chạy file trên máy => bỏ qua
 if ('serviceWorker' in navigator && /^(https:|http:\/\/(localhost|127\.0\.0\.1))/.test(location.href)) {
     navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'BAN_LUU') { window.__banLuu = 1; window.dispatchEvent(new Event('bh-ban-luu')); } });
-    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => { }); });
+    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { }); });
 }
 </script>
 </body>
