@@ -73,3 +73,28 @@ self.addEventListener('fetch', e => {
     })));
   }
 });
+
+/* ---------- THÔNG BÁO ĐẨY (bh-1.31) ----------
+   Máy chủ gửi { t: tiêu đề, b: nội dung, tag, tab }. Đang dùng app: chỉ nhắn app tải ngay (app tự hiện chuông trong app).
+   iPhone / Safari: lần nào cũng phải hiện thông báo, không thì Apple thu quyền. */
+self.addEventListener('push', e => {
+  let d = {}; try { d = e.data ? e.data.json() : {}; } catch (x) {}
+  e.waitUntil((async () => {
+    const cs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    cs.forEach(c => c.postMessage({ type: 'CO_MOI' }));
+    let apple = false; try { const s = await self.registration.pushManager.getSubscription(); apple = !!s && /push\.apple\.com/.test(s.endpoint); } catch (x) {}
+    if (!apple && d.tag !== 'thu' && cs.some(c => c.focused && /\/(index\.html)?$/.test(new URL(c.url).pathname))) return; // trang khác cùng địa chỉ (demo.html…) đang mở thì vẫn báo
+    await self.registration.showNotification(d.t || 'Bán Hàng', { body: d.b || '', tag: d.tag || 'bh', renotify: true, icon: './icon-192.png', vibrate: [120, 60, 120], data: { tab: d.tab || '' } });
+  })());
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const tab = (e.notification.data && e.notification.data.tab) || '';
+  e.waitUntil((async () => {
+    const base = SCOPE || new URL('./', self.location.href).href;
+    const cs = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(c => c.url.startsWith(base));
+    const c = cs.find(x => x.visibilityState === 'visible') || cs[0];
+    if (c) { try { await c.focus(); if (tab) c.postMessage({ type: 'MO', tab }); return; } catch (x) {} }
+    await self.clients.openWindow(base + (tab ? '?mo=' + encodeURIComponent(tab) : ''));
+  })());
+});
