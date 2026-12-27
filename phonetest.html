@@ -3,21 +3,28 @@
 <title>Bán Hàng – thử trên nhiều máy</title>
 <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
-  *{box-sizing:border-box} html,body{margin:0;height:100%}
-  body{font-family:'Be Vietnam Pro',system-ui,sans-serif;background:#d6dbe1;color:#0f172a;display:flex;flex-direction:column}
-  header{padding:12px 16px 8px;background:#d6dbe1}
-  h1{margin:0 0 10px;font-size:22px;font-weight:800}
+  *{box-sizing:border-box} html,body{margin:0;min-height:100%}
+  body{font-family:'Be Vietnam Pro',system-ui,sans-serif;background:#d6dbe1;color:#0f172a}
+  header{padding:10px 16px 4px}
+  h1{margin:0 8px 0 0;font-size:18px;font-weight:800}
   .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-  .pill{border:0;border-radius:999px;padding:9px 16px;background:#fff;color:#0f172a;font:700 14px inherit;font-family:inherit;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+  .pill{border:0;border-radius:999px;padding:7px 14px;background:#fff;color:#0f172a;font:700 14px inherit;font-family:inherit;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.08)}
   .pill.on{background:#0f5257;color:#fff}
   .pill.warn{background:#b91c1c;color:#fff}
   .pill.ghost{background:transparent;box-shadow:none;border:1px dashed #64748b;color:#334155}
   .pill:disabled{opacity:.5;cursor:default}
-  .note{margin:8px 0 0;font-size:13px;color:#475569;line-height:1.5}
+  .row+.row{margin-top:8px}
+  .zoom{display:flex;gap:4px;align-items:center;margin-left:auto}
+  .zoom .pill{min-width:40px}
+  .zoom b{min-width:52px;text-align:center;font-size:14px}
+  details{margin-top:6px;font-size:13px;color:#475569} summary{cursor:pointer;font-weight:600}
+  .note{margin:4px 0 0;font-size:13px;color:#475569;line-height:1.5}
   .real{margin-top:8px;display:none;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-radius:14px;background:#fee2e2;border:1px solid #fca5a5;color:#7f1d1d;font-size:13px;font-weight:600}
   .real input{flex:1;min-width:240px;padding:9px 12px;border-radius:10px;border:1px solid #fca5a5;font:500 13px inherit;font-family:inherit}
-  .stage{flex:1;overflow:auto;padding:10px 16px 24px;display:flex;flex-wrap:wrap;gap:28px;align-items:flex-end;justify-content:center;align-content:flex-start}
-  .dev{display:flex;flex-direction:column;align-items:center;gap:6px}
+  .stage{overflow-x:auto;padding:8px 16px 24px;display:flex;gap:20px;align-items:flex-start;justify-content:safe center}
+  .dev{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px}
+  .dev.off{display:none}
+  .top{display:flex;flex-direction:column;align-items:center;gap:4px}
   .box{position:relative}
   .scaler{position:absolute;left:0;top:0;transform-origin:0 0}
   .body{position:relative;padding:var(--b);border-radius:var(--r);background:#111;box-shadow:0 0 0 2px #52525b,0 18px 40px rgba(15,23,42,.35)}
@@ -30,28 +37,31 @@
   iframe{flex:1;width:100%;min-height:0;border:0;background:#f1f5f9;display:block}
   .homebar{flex:none;height:22px;display:flex;align-items:center;justify-content:center;background:#f1f5f9}
   .homebar i{width:130px;height:5px;border-radius:3px;background:#0f172a;display:block}
-  .name{font-weight:800;font-size:17px;margin-top:6px}
-  .size{font-size:13px;color:#64748b}
-  .ctl{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
-  .ctl select,.ctl button{border:1px solid #cbd5e1;border-radius:999px;padding:6px 12px;background:#fff;font:600 12px inherit;font-family:inherit;cursor:pointer;color:#0f172a}
+  .name{font-weight:800;font-size:16px;text-align:center}
+  .size{font-size:13px;font-weight:400;color:#475569}
+  .ctl{display:flex;gap:3px;white-space:nowrap;justify-content:center}
+  .ctl select,.ctl button{border:1px solid #cbd5e1;border-radius:999px;padding:6px 7px;background:#fff;font:600 12px inherit;font-family:inherit;cursor:pointer;color:#0f172a}
+  .ctl select{width:104px}
   .ctl button.dark{background:#0f5257;color:#fff;border-color:#0f5257}
   .hint{font-size:12px;color:#0f5257;font-weight:700}
 </style></head>
 <body>
 <header>
-  <h1>Bán Hàng – thử trên nhiều máy</h1>
-  <div class="row" id="tabs"></div>
-  <div class="row" style="margin-top:8px">
+  <div class="row"><h1>Bán Hàng – thử trên nhiều máy</h1>
     <button class="pill on" id="mDemo">Đang xem: bản demo</button>
     <button class="pill" id="mReal">Dữ liệu thật</button>
     <button class="pill" id="reloadAll">Tải lại</button>
     <button class="pill ghost" id="addDev">+ Thêm máy</button>
     <button class="pill ghost" id="resetDemo">Xóa dữ liệu demo</button>
   </div>
+  <div class="row"><div class="row" id="tabs"></div>
+    <div class="zoom"><button class="pill" id="zOut" aria-label="Thu nhỏ">−</button><b id="zPct"></b><button class="pill" id="zIn" aria-label="Phóng to">+</button>
+      <button class="pill" id="zAuto">Tự vừa</button></div>
+  </div>
   <div class="real" id="realBox">⚠️ DỮ LIỆU THẬT — mọi thao tác trên các máy ghi thẳng vào sổ thật.
     <input id="url" placeholder="Dán URL ứng dụng web (…/exec) của Google Sheet" autocomplete="off" spellcheck="false">
     <button class="pill warn" id="saveUrl">Kết nối</button></div>
-  <p class="note" id="note"></p>
+  <details id="help"><summary>Cách đăng nhập từng máy</summary><p class="note" id="note"></p></details>
 </header>
 <div class="stage" id="stage"></div>
 <script>
@@ -80,8 +90,8 @@ const $ = id => document.getElementById(id);
 function renderTop() {
   const t = $('tabs'); t.innerHTML = '';
   const mk = (txt, on, fn) => { const b = document.createElement('button'); b.className = 'pill' + (on ? ' on' : ''); b.textContent = txt; b.onclick = fn; t.appendChild(b); };
-  mk('Cả ' + st.devs.length + ' máy', st.focus === 'all', () => { st.focus = 'all'; save(); render(); });
-  st.devs.forEach(dv => mk('Máy ' + dv.id + ' · ' + DEVICES[dv.d].n, st.focus === dv.id, () => { st.focus = dv.id; save(); render(); }));
+  mk('Cả ' + st.devs.length + ' máy', st.focus === 'all', () => { st.focus = 'all'; save(); layout(); });
+  st.devs.forEach(dv => mk('Máy ' + dv.id + ' · ' + DEVICES[dv.d].n, st.focus === dv.id, () => { st.focus = dv.id; save(); layout(); }));
   $('mDemo').className = 'pill' + (st.mode === 'demo' ? ' on' : ''); $('mDemo').textContent = st.mode === 'demo' ? 'Đang xem: bản demo' : 'Bản demo';
   $('mReal').className = 'pill' + (st.mode === 'real' ? ' warn' : ''); $('mReal').textContent = st.mode === 'real' ? 'Đang dùng: dữ liệu thật' : 'Dữ liệu thật';
   $('realBox').style.display = st.mode === 'real' ? 'flex' : 'none'; $('url').value = st.url || '';
@@ -89,8 +99,36 @@ function renderTop() {
   $('addDev').disabled = st.devs.length >= 4;
   $('note').innerHTML = st.mode === 'demo'
     ? 'Mỗi máy chạy app với đúng kích thước màn hình và đăng nhập riêng. Các máy <b>dùng chung dữ liệu mẫu</b> trong trình duyệt này — máy này ghi, máy kia tự cập nhật. Ở màn đăng nhập bấm vai: Chủ cửa hàng (admin123) · Chỉ xem (xem123) · NV Anh Tài (tai / 1234) · NV Chị Hoa (hoa / 1234).'
-    : (st.url ? 'Các máy nối cùng 1 Google Sheet. Mỗi máy đăng nhập 1 tài khoản: chủ cửa hàng để trống tên đăng nhập; nhân viên nhập tên đăng nhập + mật khẩu admin đã đặt. Máy chủ phải là Code.gs bh-1.12. Nên thử trên 1 bản sao của Google Sheet trước.' : 'Dán URL ứng dụng web của Google Sheet rồi bấm Kết nối.');
+    : (st.url ? 'Các máy nối cùng 1 Google Sheet. Mỗi máy đăng nhập 1 tài khoản: chủ cửa hàng để trống tên đăng nhập; nhân viên nhập tên đăng nhập + mật khẩu admin đã đặt. Nên thử trên 1 bản sao của Google Sheet trước.' : 'Dán URL ứng dụng web của Google Sheet rồi bấm Kết nối.');
 }
+
+// Cỡ hiển thị: st.zoom = 0 là tự vừa bề ngang (nhỏ nhất 80%, lớn nhất 100% cỡ thật); số khác là cỡ người dùng chọn.
+// Không ép vừa chiều cao: máy cao hơn cửa sổ thì cuộn trang, để chữ luôn đọc được.
+const GAP = 20, ZMIN = 0.4, ZMAX = 2;
+const shown = () => st.devs.filter(d => st.focus === 'all' || d.id === st.focus);
+const fullW = dv => DEVICES[dv.d].w + 2 * DEVICES[dv.d].b, fullH = dv => DEVICES[dv.d].h + 2 * DEVICES[dv.d].b;
+function scale() {
+  if (st.zoom) return st.zoom;
+  const list = shown(), room = document.documentElement.clientWidth - 32 - GAP * (list.length - 1);
+  const fit = Math.floor(room / list.reduce((a, dv) => a + fullW(dv), 0) * 100) / 100;
+  return Math.min(1, list.length > 1 ? Math.max(0.8, fit) : Math.max(ZMIN, fit));
+}
+function layout() {
+  if (!shown().length) st.focus = 'all';
+  renderTop();
+  const sc = scale();
+  st.devs.forEach(dv => {
+    const el = $('dev' + dv.id); if (!el) return;
+    el.classList.toggle('off', !shown().includes(dv));
+    const box = el.querySelector('.box'); box.style.width = fullW(dv) * sc + 'px'; box.style.height = fullH(dv) * sc + 'px';
+    el.querySelector('.scaler').style.transform = `scale(${sc})`;
+    el.querySelector('.top').style.maxWidth = Math.max(320, fullW(dv) * sc) + 'px';
+  });
+  $('zPct').textContent = Math.round(sc * 100) + '%';
+  $('zAuto').className = 'pill' + (st.zoom ? '' : ' on');
+  $('zOut').disabled = sc <= ZMIN; $('zIn').disabled = sc >= ZMAX;
+}
+const zoomBy = d => { st.zoom = Math.min(ZMAX, Math.max(ZMIN, Math.round((scale() + d) * 10) / 10)); save(); layout(); };
 
 async function loadFrame(dv, fr) {
   const key = ns(dv);
@@ -103,23 +141,17 @@ function render() {
   renderTop();
   const stage = $('stage'); stage.innerHTML = '';
   if (st.mode === 'real' && !st.url) return;
-  const list = st.focus === 'all' ? st.devs : st.devs.filter(d => d.id === st.focus);
-  if (!list.length) { st.focus = 'all'; return render(); }
-  const avail = Math.max(320, stage.clientHeight - 120);
-  const tallest = Math.max(...list.map(dv => DEVICES[dv.d].h + 2 * DEVICES[dv.d].b));
-  let sc = Math.min(1, avail / tallest);
-  if (st.focus === 'all') { const totalW = list.reduce((a, dv) => a + DEVICES[dv.d].w + 2 * DEVICES[dv.d].b, 0) + 28 * (list.length - 1); sc = Math.min(sc, Math.max(0.42, (stage.clientWidth - 40) / totalW)); }
-  list.forEach((dv, i) => {
-    const D = DEVICES[dv.d], W = D.w + 2 * D.b, Hh = D.h + 2 * D.b;
-    const el = document.createElement('div'); el.className = 'dev';
-    el.innerHTML = `<div class="box" style="width:${W * sc}px;height:${Hh * sc}px"><div class="scaler" style="transform:scale(${sc})">
-      <div class="body" style="--w:${D.w}px;--h:${D.h}px;--r:${D.r}px;--b:${D.b}px;--sb:${D.sb}px"><div class="screen">
-        <div class="status"><span class="clk">9:41</span><div class="cut ${D.cut}"></div><span>●●● 5G ▮</span></div>
-        <iframe name="bhns:${ns(dv)}" title="Máy ${dv.id} – ${D.n}"></iframe><div class="homebar"><i></i></div></div></div></div></div>
-      <div class="name">Máy ${dv.id} · ${D.n}</div><div class="size">${D.w} × ${D.h}</div>
+  st.devs.forEach(dv => {
+    const D = DEVICES[dv.d];
+    const el = document.createElement('div'); el.className = 'dev'; el.id = 'dev' + dv.id;
+    el.innerHTML = `<div class="top"><div class="name">Máy ${dv.id} · ${D.n} <span class="size">${D.w} × ${D.h}</span></div>
       <div class="hint who" data-ns="${ns(dv)}" data-role="${ROLES[(dv.id - 1) % ROLES.length]}"></div>
       <div class="ctl"><select aria-label="Loại máy">${Object.keys(DEVICES).map(k => `<option value="${k}"${k === dv.d ? ' selected' : ''}>${DEVICES[k].n}</option>`).join('')}</select>
-        <button class="dark" data-a="reload">Tải lại</button><button data-a="logout">Đăng xuất máy này</button>${st.devs.length > 1 ? '<button data-a="del">Bỏ máy</button>' : ''}</div>`;
+        <button class="dark" data-a="reload">Tải lại</button><button data-a="logout">Đăng xuất</button>${st.devs.length > 1 ? '<button data-a="del">Bỏ máy</button>' : ''}</div></div>
+      <div class="box"><div class="scaler">
+      <div class="body" style="--w:${D.w}px;--h:${D.h}px;--r:${D.r}px;--b:${D.b}px;--sb:${D.sb}px"><div class="screen">
+        <div class="status"><span class="clk">9:41</span><div class="cut ${D.cut}"></div><span>●●● 5G ▮</span></div>
+        <iframe name="bhns:${ns(dv)}" title="Máy ${dv.id} – ${D.n}"></iframe><div class="homebar"><i></i></div></div></div></div></div>`;
     const fr = el.querySelector('iframe');
     el.querySelector('select').onchange = e => { dv.d = e.target.value; save(); render(); };
     el.querySelector('[data-a=reload]').onclick = () => loadFrame(dv, fr);
@@ -128,8 +160,16 @@ function render() {
     stage.appendChild(el);
     loadFrame(dv, fr);
   });
-  tick(); whoTick();
+  layout(); tick(); whoTick(); holdTop();
 }
+// App trong khung tự đưa con trỏ vào ô đăng nhập làm trang trôi sang máy cuối: giữ ở đầu cho tới khi người dùng chạm vào trang
+let hold = 0;
+const holdTop = () => { hold = Date.now() + 3000; };
+const release = () => { hold = 0; };
+['pointerdown', 'wheel', 'keydown', 'touchstart'].forEach(e => addEventListener(e, release, { capture: true, passive: true }));
+addEventListener('blur', () => setTimeout(() => { if (Date.now() < hold) { $('stage').scrollLeft = 0; scrollTo(0, 0); } }, 0));
+$('stage').addEventListener('scroll', () => { if (Date.now() < hold) $('stage').scrollLeft = 0; });
+addEventListener('scroll', () => { if (Date.now() < hold) scrollTo(0, 0); });
 const tick = () => { const d = new Date(), t = d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); document.querySelectorAll('.clk').forEach(x => x.textContent = t); };
 setInterval(tick, 30000);
 // Dòng dưới mỗi máy: đang đăng nhập ai (đọc phiên của máy đó)
@@ -145,7 +185,8 @@ $('reloadAll').onclick = render;
 $('addDev').onclick = () => { if (st.devs.length >= 4) return; const id = [1, 2, 3, 4].find(n => !st.devs.some(d => d.id === n)); st.devs.push({ id, d: 'ip16' }); st.devs.sort((a, b) => a.id - b.id); save(); render(); };
 $('resetDemo').onclick = () => { if (!confirm('Xóa dữ liệu demo và đăng xuất các máy demo? (Không ảnh hưởng dữ liệu thật)')) return;
   try { Object.keys(localStorage).filter(k => k === 'bh_test_db_v1' || /^d\d::/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) { } render(); };
-let rt = null; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(render, 300); });
+let rt = null; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(layout, 150); });
+$('zOut').onclick = () => zoomBy(-0.1); $('zIn').onclick = () => zoomBy(0.1); $('zAuto').onclick = () => { st.zoom = 0; save(); layout(); };
 render();
 </script>
 </body></html>
