@@ -1481,9 +1481,9 @@ function LogoMark({ size = 40 }) {
 const DEMO_MODE = false;
 const TEST_BUILD = false;
 const EGGS_PER_DAY = 300;
-const APP_BUILD = 'bh-1.32'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const APP_BUILD = 'bh-1.33'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
 const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
-const APP_API = 'bh-1.23'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
+const APP_API = 'bh-1.33'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
 // Mọi màu của app đi qua biến CSS --color-*. Mỗi bộ màu gồm 4 nhóm, mỗi nhóm sinh thang 50…950 từ 1 màu gốc:
@@ -2472,7 +2472,18 @@ function validateMaster(col, rec, list) {
    quyền NV theo đơn, số nguyên, khóa sổ. Trả về câu báo lỗi (tiếng Việt) hoặc null. */
 const MAX_CELL = 45000; // 1 ô trang tính chứa tối đa 50.000 ký tự
 // Số nguyên (quả, đồng): bỏ sai số dấu phẩy động (0,33 dây × 300 = 99,000…01); không phải số nguyên => null
-const toInt = v => { const n = Number(v); if (v === '' || v == null) return 0; return isFinite(n) && Math.abs(n - Math.round(n)) < 1e-6 ? Math.round(n) : null; };
+const isNum = v => typeof v === 'number' ? isFinite(v) : typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v); // true, [5], "1e5", "0x10" không phải là số
+const MAX_NUM = 1e12; // 1.000 tỷ cho 1 ô, 1 phiếu, 1 đơn: cộng hàng nghìn phiếu vẫn nằm trong vùng máy tính cộng đúng từng đồng (9 triệu tỷ)
+const toInt = v => { if (v === '' || v == null) return 0; if (!isNum(v)) return null; const n = Number(v); return Math.abs(n) <= MAX_NUM && Math.abs(n - Math.round(n)) < 1e-6 ? Math.round(n) : null; };
+// Kiểu và độ lớn của các ô số (trước khi tính tiếp). Phiếu cũ có sẵn số lạ mà không đổi ô đó thì vẫn cho sửa chỗ khác
+const NUM_NAMES = { quantity: 'Số lượng', price: 'Đơn giá', orderPrice: 'Đơn giá', discount: 'Giảm giá', totalPrice: 'Thành tiền', paidAmount: 'Tiền thu', bankAmount: 'Phần chuyển khoản', amount: 'Số tiền', returnedQty: 'Số trả lại', soldPrice: 'Giá bán', cost: 'Giá vốn' };
+function numError(rec, old) {
+    for (const k of Object.keys(NUM_NAMES)) { const v = rec[k]; if (v === '' || v == null || (old && String(old[k]) === String(v))) continue;
+        if (!isNum(v)) return `${NUM_NAMES[k]} không phải là số`;
+        if (Math.abs(Number(v)) > MAX_NUM) return `${NUM_NAMES[k]} quá lớn (tối đa 1.000 tỷ)`; }
+    if (isNum(rec.quantity) && isNum(rec.price) && (!old || String(old.quantity) !== String(rec.quantity) || String(old.price) !== String(rec.price)) && Math.abs(Number(rec.quantity) * Number(rec.price)) > MAX_NUM) return 'Thành tiền quá lớn (tối đa 1.000 tỷ) — hãy kiểm tra lại số lượng và đơn giá';
+    return null;
+}
 const fmtDayVN2 = d => String(d || '').split('-').reverse().join('/');
 const lockMsg = d => `Sổ đã khóa đến hết ngày ${fmtDayVN2(d)} — không thể tạo, sửa, xóa hay duyệt chứng từ của kỳ đã khóa.`;
 // Máy chủ đủ mới để ghi sổ an toàn (ghi nguyên nhóm, kiểm tra tồn kho / sửa trùng, chạy thử nhập hàng loạt): bh-1.9 trở lên
@@ -2772,6 +2783,7 @@ function validateSave(db, col, rec, existing, user, opt) {
     const L = buildLinks(db), nv = user.role === 'giaohang';
     for (const k of Object.keys(rec)) { const v = rec[k]; if (typeof v === 'string' && v.length > MAX_CELL) return `Nội dung quá dài (${k})`; }
     if (STATUS_COLS.includes(col) || col === 'cashflows') {
+        { const e = numError(rec, existing); if (e) return e; }
         // phiếu chưa duyệt chưa vào sổ => được sửa sang ngày của kỳ còn mở
         if (isLocked(opt.lockDate, rec.date) || (existing && isApproved(existing) && isLocked(opt.lockDate, existing.date))) return lockMsg(opt.lockDate);
         if (!realDate(rec.date)) return `Ngày "${rec.date == null ? '' : rec.date}" không có thật hoặc không đúng dạng năm-tháng-ngày`;
@@ -2791,6 +2803,8 @@ function validateSave(db, col, rec, existing, user, opt) {
         const err = prepareRecordLocal(rec, db.records, L, db.payments);
         // Đơn NV tạo chờ duyệt chưa trừ kho nên không chặn vì tồn kho (kiểm tra lại khi duyệt)
         if (err && !(nv && /^Không đủ hàng/.test(err))) return err;
+        if (rec.type === 'xuat' && rec.orderNo) { let t = num(rec.totalPrice); (db.records || []).forEach(r => { if (r.type === 'xuat' && isLive(r) && String(r.id) !== String(rec.id) && String(r.orderNo || '') === String(rec.orderNo) && String(r.orderUid || '') === String(rec.orderUid || '')) t += num(r.totalPrice); });
+            if (t > MAX_NUM) return `Tổng tiền đơn ${rec.orderNo} quá lớn (tối đa 1.000 tỷ)`; }
         if (rec.fromHold && rec.type === 'xuat' && statusOf(rec) !== 'approved') {
             const sid = String(rec.holdBy || ''), wh = whOf(rec), cat = String(rec.categoryId || '');
             const left = staffHeld(db.records, sid, cat, wh) - staffHoldPending(db.records, sid, cat, wh, rec.id);
@@ -2884,6 +2898,12 @@ function ledgerLows(records, L) {
    errors   = dữ liệu hỏng, không bao giờ ghi.
    blocks   = trái quy tắc sổ (âm kho, kỳ đã khóa, công nợ, thiếu danh mục…): chặn; chỉ chế độ "Phục hồi đặc biệt" mới ghi.
    warnings = nên xem lại.   rows = dòng đã chuẩn hóa cần ghi (dòng giống hệt sổ đang có thì bỏ qua). */
+// Gom các chỗ trái quy tắc thành nhóm: phục hồi đặc biệt phải xác nhận riêng từng nhóm
+function blockGroups(blocks) {
+    const G = [['khoa', 'Chứng từ thuộc kỳ đã khóa sổ', /thuộc kỳ đã khóa sổ/], ['am', 'Kho, hàng hoặc tiền nhân viên giữ bị âm', /bị thiếu |đang giữ bị âm|đã ngừng dùng nhưng còn/], ['no', 'Lệch công nợ, hoàn tiền', /nhiều hơn số nợ|hoàn tiền|hoàn được/i], ['khac', 'Lệch liên kết, danh mục, thành tiền', /./]], out = [];
+    (blocks || []).forEach(b => { const g = G.find(x => x[2].test(b)); let o = out.find(x => x.k === g[0]); if (!o) out.push(o = { k: g[0], label: g[1], n: 0, ex: [] }); o.n++; if (o.ex.length < 4) o.ex.push(b); });
+    return out;
+}
 function bulkCheck(data, cur, lockDate) {
     const errors = [], blocks = [], warnings = [], summary = {}, rows = {}, merged = {}, isNew = {};
     const same = (a, b) => sameContent(a, b) && sameContent(b, a) && statusOf(a) === statusOf(b);
@@ -2901,6 +2921,7 @@ function bulkCheck(data, cur, lockDate) {
                 if (id) { seen.add(id); it.id = id; }
                 for (const k of Object.keys(it)) { const v = it[k]; if (typeof v === 'string' && v.length > MAX_CELL) bad(`ô "${k}" quá dài`); }
                 const led = STATUS_COLS.includes(c) || c === 'cashflows';
+                if (led) { const e = numError(it, id && old.get(id)); if (e) bad(e); }
                 if (typeof it.date === 'string' && /^\d{4}-\d{2}-\d{2}[T ]/.test(it.date)) it.date = it.date.slice(0, 10); // bỏ phần giờ: ngày có giờ sẽ lọt qua kiểm tra khóa sổ
                 if (led ? !realDate(it.date) : (it.date != null && it.date !== '' && !realDate(it.date))) bad(`ngày "${it.date == null ? '' : it.date}" không có thật hoặc không đúng dạng năm-tháng-ngày`);
                 if (STATUS_COLS.includes(c) && it.status != null && it.status !== '' && !['pending', 'approved', 'rejected'].includes(it.status)) bad(`trạng thái "${it.status}" không hợp lệ`);
@@ -3037,16 +3058,29 @@ function drawQrCode(g, text, x, y, size, color) {
 /* =====================================================================
    3. LỚP DỮ LIỆU: Google Sheet (online) hoặc trình duyệt (thử nghiệm)
    ===================================================================== */
+/* Mạng treo: quá hạn thì thôi chờ (tính bằng giây). Lệnh ghi quá hạn = CHƯA BIẾT máy chủ đã ghi hay chưa: hàng chờ giữ nguyên mã thao tác, gửi lại không bị ghi 2 lần.
+   Máy chủ chờ khóa tới 30 giây rồi mới ghi, nên hạn của lệnh ghi phải dài hơn nhiều. Nhập hàng loạt: Google cho chạy tối đa 6 phút. */
+const CALL_WAIT = { ping: 20, peek: 12, login: 45, logout: 20, getAll: 90, batch: 100, opCancel: 100, bulkImport: 370 };
+const waitOf = action => (window.__CALL_WAIT && window.__CALL_WAIT[action]) || (CALL_WAIT[action] || 60) * 1000;
 async function remoteCall(url, action, payload, token) {
+    const ac = typeof AbortController === 'function' ? new AbortController() : null; let late = false;
+    const timer = setTimeout(() => { late = true; if (ac) ac.abort(); }, waitOf(action));
+    try { return await remoteCall1(url, action, payload, token, ac, () => late); } finally { clearTimeout(timer); }
+}
+const lateMsg = action => action === 'bulkImport' ? 'Máy chủ trả lời quá lâu — chưa rõ đã nhập xong hay chưa. Hãy tải lại trang, xem dữ liệu đã vào sổ chưa rồi mới nhập lại.'
+    : action === 'batch' ? 'Mạng chậm, chưa rõ máy chủ đã ghi chưa — phiếu vẫn giữ trên máy, app tự gửi lại và không ghi 2 lần.' : 'Máy chủ trả lời quá lâu. Kiểm tra mạng rồi thử lại.';
+async function remoteCall1(url, action, payload, token, ac, late) {
     let res;
     try {
         // text/plain để tránh lỗi CORS preflight của Apps Script
-        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...(payload || {}), action, token, cv: APP_API }), redirect: 'follow' });
+        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...(payload || {}), action, token, cv: APP_API }), redirect: 'follow', ...(ac ? { signal: ac.signal } : {}) });
     } catch (e) {
+        if (late()) throw apiError(lateMsg(action), 'NET');
         throw apiError('Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.', 'NET');
     }
     let json;
     try { json = await res.json(); } catch (e) {
+        if (late()) throw apiError(lateMsg(action), 'NET');
         throw apiError('Máy chủ trả về dữ liệu không hợp lệ. Kiểm tra Web App đã triển khai với quyền "Bất kỳ ai".', 'NET');
     }
     if (!json.ok) throw apiError(json.error || 'Lỗi máy chủ', json.code);
@@ -3241,7 +3275,8 @@ async function localApi(action, p, token) {
         case 'bulkImport': {
             if (!canDelete(user)) throw apiError('Chỉ quản trị viên được nhập dữ liệu hàng loạt', 'PERM');
             const chk = bulkCheck(p.data || {}, db, (db.meta || {}).lockDate || '');
-            if (p.dryRun) return { dryRun: true, hash: 'local', ver: 'local', summary: chk.summary, errors: chk.errors.slice(0, 20), errorCount: chk.errors.length, blocks: chk.blocks.slice(0, 20), blockCount: chk.blocks.length, warnings: chk.warnings.slice(0, 20) };
+            if (p.dryRun) return { dryRun: true, hash: 'local', ver: 'local', summary: chk.summary, errors: chk.errors.slice(0, 20), errorCount: chk.errors.length, blocks: chk.blocks.slice(0, 20), blockCount: chk.blocks.length, groups: blockGroups(chk.blocks), warnings: chk.warnings.slice(0, 20) };
+            if (chk.blocks.length && p.restore) { if (blockGroups(chk.blocks).some(g => !(p.accept || []).includes(g.k))) throw apiError('Chưa ghi gì: còn nhóm trái quy tắc chưa được xác nhận'); if (me.password !== p.password) throw apiError('Mật khẩu chủ cửa hàng không đúng — chưa ghi gì'); }
             if (chk.blocks.length && !p.restore) throw apiError(`File có ${chk.blocks.length} chỗ trái quy tắc sổ, chưa ghi gì. Ví dụ: ${chk.blocks.slice(0, 3).join(' · ')}`);
             if (chk.errors.length) throw apiError(`File có ${chk.errors.length} dòng không hợp lệ, chưa ghi gì. Ví dụ: ${chk.errors.slice(0, 3).join(' · ')}`);
             const summary = {};
@@ -4039,6 +4074,7 @@ function App() {
     const [lockDate, setLockDate] = useState(''); // khóa sổ đến hết ngày này ('' = không khóa)
     const [lockDraft, setLockDraft] = useState('');
     const [viewOn, setViewOn] = useState(null); // tài khoản chỉ xem còn bật trên máy chủ? null = chưa hỏi được
+    const pushStRef = useRef(''), [pushFull, setPushFull] = useState(null); // pushFull: thông báo có ghi tên, địa chỉ, số tiền không (null = máy chủ chưa có lựa chọn này)
     const [histErr, setHistErr] = useState(''); // máy chủ báo có lần không ghi được Lịch sử sửa xóa
     // Máy chủ đã trả lời mà không phải bh-1.9 trở lên (kể cả bản rất cũ không ghi phiên bản) => coi là bản cũ: KHÔNG gửi ghi sổ
     const oldServer = isRemote && !!serverVer && !srvVerOk(serverVer);
@@ -4196,6 +4232,7 @@ function App() {
             const res = await api('getAll', !isRemote ? {} : force === true ? { force: true } : { ver: verRef.current });
             if (res.lockDate !== undefined) setLockDate(res.lockDate || '');
             if (res.histErr !== undefined) setHistErr(res.histErr || '');
+            if (res.pushFull !== undefined) setPushFull(!!res.pushFull);
             if (res.viewOn !== undefined) setViewOn(!!res.viewOn);
             if (res.same) { setLastSync(new Date().toLocaleTimeString('vi-VN')); setLoaded(true); } // không có gì mới: không tải, không vẽ lại
             // tải nền mà trong lúc đó vừa gửi xong 1 đợt => bỏ kết quả cũ, lần sau tải lại
@@ -4325,10 +4362,14 @@ function App() {
             if (/Hành động không hợp lệ/.test(e.message || '')) { setOutbox(outboxRef.current.map(({ cancel, ...x }) => x)); showToast('Máy chủ đang chạy Code.gs bản cũ nên chưa bỏ được thao tác đã gửi — app gửi lại như cũ.', 'error'); return true; }
             const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
             setSyncState(offline ? 'offline' : 'stuck'); setSyncErr(offline ? '' : (e.message || 'Lỗi không rõ'));
-            clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), 15000);
+            retryLater();
             return false;
         }
     };
+    // Gửi hỏng: thử lại sau 4, 8, 16, 32, rồi 60 giây (cộng trừ ngẫu nhiên để các máy không dồn vào cùng lúc). Có mạng lại hoặc gửi được thì về đầu
+    const fails = useRef(0), nextTry = useRef(0);
+    const retryLater = () => { const ms = Math.min(60000, 4000 * 2 ** fails.current++) * (0.8 + Math.random() * 0.4); nextTry.current = Date.now() + ms - 50; clearTimeout(retryTimer.current); retryTimer.current = setTimeout(() => flush(), ms); };
+    const retryNow = () => { fails.current = 0; nextTry.current = 0; };
     const flush = async () => {
         if (flushing.current || !isRemote || !session || tabBlockedRef.current || (leaseOk.current && !leaseOk.current())) return;
         // Không gửi nhóm đang xếp dở; nhóm có thao tác lỗi thì giữ cả nhóm; không tách 1 nhóm ra 2 lần gửi
@@ -4345,7 +4386,7 @@ function App() {
         setOutbox(outboxRef.current.map(o => inflight.current.has(o.qid) && !o.sent ? { ...o, sent: 1 } : o));
         let again = false;
         try {
-            const results = await sendOps(batch);
+            const results = await sendOps(batch); retryNow();
             syncSeq.current++;
             setSyncErr('');
             const byQ = {}; results.forEach(r => { byQ[r.qid] = r; });
@@ -4406,8 +4447,7 @@ function App() {
             const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
             setSyncState(offline ? 'offline' : 'stuck');
             setSyncErr(offline ? '' : (e.message || 'Lỗi không rõ'));
-            clearTimeout(retryTimer.current);
-            retryTimer.current = setTimeout(() => flush(), 15000); // mất mạng: 15 giây thử lại
+            retryLater();
             return;
         }
         batch.forEach(o => inflight.current.delete(o.qid));
@@ -4428,7 +4468,7 @@ function App() {
     useEffect(() => {
         if (!isRemote || !session || !loaded) return;
         flush();
-        const onOnline = () => flush();
+        const onOnline = () => { retryNow(); flush(); };
         const onBeforeUnload = e => { if (outboxRef.current.some(o => !o.error)) { e.preventDefault(); e.returnValue = ''; } };
         const onVisible = () => { if (document.visibilityState === 'visible' && !flushing.current && !outboxRef.current.length) { last = Date.now(); loadAll(true); } };
         window.addEventListener('online', onOnline);
@@ -4439,25 +4479,28 @@ function App() {
            - Đang mở app: 4 giây/lần hỏi "peek" (chỉ số phiên bản, máy chủ gần như không tốn gì), khác số đang có mới tải sổ. 60 giây/lần vẫn hỏi đủ (phiên đăng nhập, khóa sổ).
            - Máy chủ trước bh-1.31 không có peek: hỏi như cũ (quản trị 8 giây, nhân viên 15 giây). Quản trị chạy nền: 30 giây/lần. */
         const adm = session.user && session.user.role === 'admin';
-        let last = Date.now(), peekAt = 0, peeking = false, noPeek = false, want = false;
+        let last = Date.now(), peekAt = 0, peeking = false, noPeek = false, want = false, peekBad = 0, act = Date.now();
+        // Nhịp hỏi: đang dùng app 4 giây; để yên quá 3 phút mà máy đã bật thông báo (có việc là báo ngay) 20 giây; chưa bật thông báo thì để yên 10 phút mới giãn ra 8 giây; mạng hỏng thì giãn dần tới 1 phút
+        const onAct = () => { act = Date.now(); }, ACTS = ['pointerdown', 'keydown', 'wheel', 'touchstart']; ACTS.forEach(k => window.addEventListener(k, onAct, { passive: true, capture: true }));
+        const peekGap = () => { const idle = Date.now() - act, g = pushStRef.current === 'on' ? (idle > 180000 ? 19500 : 3500) : idle > 600000 ? 7500 : 3500; return peekBad ? Math.max(g, Math.min(60000, 4000 * 2 ** peekBad)) * (0.85 + Math.random() * 0.3) : g; };
         const pull = () => { if (flushing.current || outboxRef.current.some(o => !o.error)) { want = true; return; } want = false; last = Date.now(); loadAll(true); };
         const peek = async () => {
             if (peeking) return; peeking = true; peekAt = Date.now();
-            try { const r = await remoteCall(apiUrl, 'peek', {}); if (r.ver && String(r.ver) !== String(verRef.current)) pull(); }
-            catch (e) { if (e.code === 'AUTH' || /không hợp lệ/.test(e.message || '') && e.code !== 'NET') noPeek = true; } // máy chủ cũ
+            try { const r = await remoteCall(apiUrl, 'peek', {}); peekBad = 0; if (r.ver && String(r.ver) !== String(verRef.current)) pull(); }
+            catch (e) { if (e.code === 'AUTH' || /không hợp lệ/.test(e.message || '') && e.code !== 'NET') noPeek = true; else peekBad = Math.min(5, peekBad + 1); } // máy chủ cũ
             peeking = false;
         };
         const onPush = e => { if (e.data && e.data.type === 'CO_MOI') pull(); };
         const SW = typeof navigator !== 'undefined' && navigator.serviceWorker; if (SW) SW.addEventListener('message', onPush);
         const iv = setInterval(() => {
-            if (outboxRef.current.some(o => !o.error)) { flush(); return; }
+            if (outboxRef.current.some(o => !o.error)) { if (Date.now() >= nextTry.current) flush(); return; }
             if (flushing.current) return;
             const vis = document.visibilityState !== 'hidden', gap = Date.now() - last;
             const need = vis ? (!noPeek ? 60000 : adm ? 8000 : 15000) : (adm ? 30000 : Infinity);
-            if (want || gap >= need) pull(); else if (vis && !noPeek && Date.now() - peekAt >= 3500) peek();
+            if (want || gap >= need) pull(); else if (vis && !noPeek && Date.now() - peekAt >= peekGap()) peek();
         }, 4000);
         return () => {
-            if (SW) SW.removeEventListener('message', onPush);
+            if (SW) SW.removeEventListener('message', onPush); ACTS.forEach(k => window.removeEventListener(k, onAct, { capture: true }));
             window.removeEventListener('online', onOnline);
             window.removeEventListener('beforeunload', onBeforeUnload);
             document.removeEventListener('visibilitychange', onVisible);
@@ -4486,7 +4529,7 @@ function App() {
             const rec = { ...(existing || {}), ...item, id: String(item.id || newId()) }, keepSt = !!(item._keep && existing && user.role === 'admin'); // _keep: giữ nguyên trạng thái duyệt của phiếu
             const twice = !!item._twice; // phiếu được lưu 2 bước trong cùng nghiệp vụ: giữ đủ 2 lệnh, không gộp
             delete rec._sync; delete rec._syncError; delete rec._base; delete rec._keep; delete rec._twice;
-            { const le = lockedErr(col, rec, bookedOnly(existing)); if (le) { showToast(le, 'error'); return null; } }
+            { const le = lockedErr(col, rec, bookedOnly(existing)) || (STATUS_COLS.includes(col) || col === 'cashflows' ? numError(rec, existing) : null); if (le) { showToast(le, 'error'); return null; } }
             // Phiên bản phiếu đang sửa (updatedAt lúc tải về): máy chủ thấy đã khác => báo sửa trùng, không ghi đè
             const base = existing ? (existing._base !== undefined ? existing._base : String(existing.updatedAt || '')) : undefined;
             const grp = grpRef.current ? grpRef.current.id : '';
@@ -5247,6 +5290,7 @@ function App() {
        on = đang bật · off = chưa bật · denied = máy đang chặn · ios = iPhone chưa thêm app vào màn hình chính · none = trình duyệt không có · old = máy chủ chưa có bh-1.31 */
     const canPush = isRemote && !!user && user.role !== 'user';
     const [pushSt, setPushSt] = useState(''), [pushBusy, setPushBusy] = useState(false), [pushLater, setPushLater] = useState(() => num(lsGet('bh_push_later')) > Date.now());
+    const PUSH_OFFQ = 'bh_push_off_cho';
     const PUSH_OFF = 'bh_push_off'; // người dùng tự tắt trên máy này: không tự bật lại
     const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
     const asApp = () => navigator.standalone === true || !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
@@ -5271,6 +5315,9 @@ function App() {
             catch (e) { put(/Hành động không hợp lệ/.test(e.message || '') ? 'old' : 'off'); }
         })();
         return () => { dead = true; }; }, [canPush, session && session.token]);
+    pushStRef.current = pushSt;
+    // Lần trước tắt thông báo mà chưa báo được cho máy chủ (mất mạng): báo nốt
+    useEffect(() => { if (!canPush || !session) return; const q = lsJson(PUSH_OFFQ); if (q && q.e) api('pushOff', { endpoint: q.e, auth: q.a }).then(() => lsDel(PUSH_OFFQ)).catch(() => { }); }, [canPush, session && session.token]);
     const pushOn = pushSt === 'on';
     const turnPushOn = async () => {
         setPushBusy(true);
@@ -5284,33 +5331,49 @@ function App() {
     };
     // Gửi thử: không chỉ tin mã trả lời của Google mà chờ chính máy này báo đã nhận (sw.js nhắn DA_HIEN). Không nhận được thì đăng ký lại 1 lần rồi gửi lại.
     const [pushMsg, setPushMsg] = useState(null); // { ok, text } kết quả gửi thử lần gần nhất
-    const SW_BAN = 'tb2'; // phải khớp BAN trong sw.js; chỉ đổi khi sửa phần nhận thông báo
+    const SW_BAN = 'tb3'; // phải khớp BAN trong sw.js; chỉ đổi khi sửa phần nhận thông báo
     const swBan = reg => new Promise(ok => { const w = reg.active; if (!w) return ok(''); const c = new MessageChannel(), t = setTimeout(() => ok(''), 1500); c.port1.onmessage = e => { clearTimeout(t); ok(String((e.data && e.data.ban) || '')); }; w.postMessage({ type: 'HOI_BAN' }, [c.port2]); });
     const swMoi = async () => { // phần nhận thông báo (sw.js) trên máy còn là bản cũ => tải bản mới rồi mới đăng ký / gửi thử
         const reg = await swReady(); let b = await swBan(reg);
         if (b !== SW_BAN) { try { await reg.update(); } catch (e) { } for (let i = 0; i < 12 && b !== SW_BAN; i++) { await new Promise(ok => setTimeout(ok, 700)); b = await swBan(reg); } }
         return { reg, ban: b }; };
+    /* Mỗi lần gửi đi mang 1 mã riêng (tid): máy chủ để mã trong tin, sw.js trả lại đúng mã đó khi hiện xong. Tin của lần trước tới muộn, hoặc của tab khác, không được tính. */
+    const giay = ms => (ms / 1000).toFixed(1).replace('.', ',') + ' giây';
     const tryPush = async sub0 => {
-        setPushMsg(null); const { reg, ban } = await swMoi(); let sub = sub0 || await reg.pushManager.getSubscription(); if (!sub) throw new Error('Máy này chưa đăng ký');
-        const lan = async () => { let nhan = null; const on = e => { if (e.data && e.data.type === 'DA_HIEN' && e.data.tag === 'thu') nhan = e.data; }; navigator.serviceWorker.addEventListener('message', on);
-            try { const r = await api('pushTest', { endpoint: sub.endpoint });
-                if (!(r.code >= 200 && r.code < 300)) return { quyen: !r.code, loi: r.code ? `Máy chủ thông báo từ chối (mã ${r.code}${r.msg ? ': ' + r.msg : ''})` : 'Máy chủ chưa được cấp quyền gửi thông báo — chạy hàm batThongBao trong Apps Script' };
-                for (let i = 0; i < 50 && !nhan; i++) await new Promise(ok => setTimeout(ok, 200));
-                return { nhan };
+        setPushMsg(null); const bat = Date.now(), { reg, ban } = await swMoi(), gio = () => new Date().toTimeString().slice(0, 5); let sub = sub0 || await reg.pushManager.getSubscription(); if (!sub) throw new Error('Máy này chưa đăng ký');
+        const hong = (text, toast) => { setPushMsg({ ok: false, text }); showToast(toast || text, 'error'); };
+        if (ban !== SW_BAN) { hong(`Phần nhận thông báo trên máy này còn là bản cũ nên chưa thử được. Hãy đóng hẳn app, mở lại rồi bấm Gửi thử. (${gio()}, ${APP_BUILD} / ${ban || 'cũ'})`, 'App chưa cập nhật xong — đóng hẳn app rồi mở lại'); return; }
+        const buoc = [`chuẩn bị ${giay(Date.now() - bat)}`];
+        const lan = async () => { const tid = 'thu-' + Date.now().toString(36) + '-' + Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(36)).join(''), got = [];
+            const on = e => { if (e.data && e.data.type === 'DA_HIEN' && e.data.tag === 'thu') got.push(e.data); }; navigator.serviceWorker.addEventListener('message', on);
+            try { const t0 = Date.now(), r = await api('pushTest', { endpoint: sub.endpoint, tid }), t1 = Date.now(); buoc.push(`máy chủ gửi ${giay(t1 - t0)}`);
+                if (!(r.code >= 200 && r.code < 300)) return r.code ? { loi: `Dịch vụ thông báo từ chối (mã ${r.code}${r.msg ? ': ' + r.msg : ''})`, lai: r.code === 404 || r.code === 410 || r.code === 403 || r.code === 401 || r.code === 400 }
+                    : { loi: r.why === 'mang' ? 'Máy chủ chưa nối được tới dịch vụ thông báo (lỗi mạng phía máy chủ) — hãy thử lại sau ít phút' : r.why === 'quyen' ? 'Máy chủ chưa được cấp quyền gửi thông báo — chạy hàm batThongBao trong Apps Script' : 'Máy chủ không gửi được: ' + (r.msg || 'chưa được cấp quyền hoặc lỗi mạng') };
+                const khop = () => got.find(x => r.tid === undefined ? !x.id : x.id === tid); // máy chủ trước bh-1.33 không trả lại mã
+                for (let i = 0; i < 50 && !khop(); i++) await new Promise(ok => setTimeout(ok, 200));
+                buoc.push(`chờ máy nhận ${giay(Date.now() - t1)}`); return { nhan: khop() || null, lai: !khop() };
             } finally { navigator.serviceWorker.removeEventListener('message', on); } };
         let k = await lan(), lai = false;
-        if (!k.quyen && !k.nhan) { lai = true; // đăng ký cũ hỏng: bỏ, xin địa chỉ mới, gửi lại
-            await api('pushOff', { endpoint: sub.endpoint }).catch(() => { }); await sub.unsubscribe().catch(() => { }); sub = await pushAsk(); k = await lan(); }
-        const gio = new Date().toTimeString().slice(0, 5), may = `${APP_BUILD} / ${ban || 'cũ'} / ${asApp() ? 'biểu tượng' : 'trình duyệt'} / ${Notification.permission}${lai ? ' / đã đăng ký lại' : ''}`;
-        if (k.loi) { setPushMsg({ ok: false, text: `${k.loi}. (${gio}, ${may})` }); showToast(k.loi, 'error'); return; }
-        if (k.nhan && k.nhan.ok) { setPushMsg({ ok: true, text: `Máy đã nhận thông báo thử lúc ${gio}. Nếu không thấy hiện ra, máy đang ẩn thông báo: mở Cài đặt của máy, mục Thông báo, bật cho Bán Hàng và cho trình duyệt đang dùng.` }); showToast('Máy đã nhận thông báo thử'); return; }
+        if (k.lai) { lai = true; // đăng ký cũ hỏng: bỏ, xin địa chỉ mới, gửi lại
+            const cu = sub, a = ((cu.toJSON() || {}).keys || {}).auth; await cu.unsubscribe().catch(() => { }); await api('pushOff', { endpoint: cu.endpoint, auth: a }).catch(() => { }); sub = await pushAsk(); k = await lan(); }
+        const may = `${APP_BUILD} / ${ban} / ${asApp() ? 'biểu tượng' : 'trình duyệt'} / ${Notification.permission}${lai ? ' / đã đăng ký lại' : ''} / ${buoc.join(', ')}`;
+        if (k.loi) { hong(`${k.loi}. (${gio()}, ${may})`, k.loi); return; }
+        if (k.nhan && k.nhan.ok && k.nhan.n === 0) { hong(`Máy đã nhận được thông báo nhưng có vẻ không hiện ra được. Nếu bạn không thấy gì, hãy mở Cài đặt của máy, mục Thông báo, bật cho Bán Hàng và cho trình duyệt đang dùng (máy tính: xem thêm chế độ Không làm phiền). (${gio()}, ${may})`, 'Máy nhận được nhưng có vẻ không hiện ra'); return; }
+        if (k.nhan && k.nhan.ok) { setPushMsg({ ok: true, text: `Máy đã nhận thông báo thử lúc ${gio()}. App không biết được thông báo có hiện lên màn hình hay không. Nếu bạn không thấy, máy đang ẩn thông báo: mở Cài đặt của máy, mục Thông báo, bật cho Bán Hàng và cho trình duyệt đang dùng.` }); showToast('Máy đã nhận thông báo thử'); return; }
         let tai = ''; try { await reg.showNotification('Bán Hàng', { body: 'Thử hiện thông báo ngay trên máy này.', tag: 'thu-may', icon: './icon-192.png' }); } catch (e) { tai = '; máy không cho hiện: ' + (e.message || e.name); }
-        setPushMsg({ ok: false, text: `Google đã nhận thông báo nhưng máy này ${k.nhan ? 'không hiện được: ' + (k.nhan.msg || 'lỗi không rõ') : 'chưa nhận được sau 2 lần gửi'}. Hãy chụp ô này gửi người làm app. (${gio}, ${may}${tai})` });
-        showToast('Máy này chưa nhận được thông báo', 'error'); };
-    const testPush = async () => { setPushBusy(true); try { await tryPush(); } catch (e) { showToast(e.message || 'Không gửi thử được', 'error'); } finally { setPushBusy(false); } };
-    const turnPushOff = async () => { setPushBusy(true); lsSet(PUSH_OFF, '1');
-        try { const sub = await (await swReady()).pushManager.getSubscription(); if (sub) { await api('pushOff', { endpoint: sub.endpoint }).catch(() => { }); await sub.unsubscribe(); } } catch (e) { }
-        setPushMsg(null); setPushSt('off'); setPushBusy(false); showToast('Đã tắt thông báo trên máy này'); };
+        hong(`Dịch vụ thông báo đã nhận tin nhưng máy này ${k.nhan ? 'không hiện được: ' + (k.nhan.msg || 'lỗi không rõ') : 'chưa nhận được sau 2 lần gửi'}. Hãy chụp ô này gửi người làm app. (${gio()}, ${may}${tai})`, 'Máy này chưa nhận được thông báo'); };
+    const testPush = async () => { setPushBusy(true); try { await tryPush(); } catch (e) { setPushMsg({ ok: false, text: 'Chưa thử được: ' + (e.message || 'lỗi không rõ') }); showToast(e.message || 'Không gửi thử được', 'error'); } finally { setPushBusy(false); } };
+    // Tắt: chỉ báo đã tắt khi trình duyệt đã bỏ đăng ký, hoặc máy chủ xác nhận thôi gửi. Chỉ bỏ được ở máy thì nhớ lại, có mạng báo máy chủ sau
+    const turnPushOff = async () => { setPushBusy(true); let co = true, bo = false, may = false, loi = '';
+        try { const pm = (await swReady()).pushManager, sub = await pm.getSubscription(); co = !!sub;
+            if (sub) { const a = ((sub.toJSON() || {}).keys || {}).auth; try { await sub.unsubscribe(); bo = !(await pm.getSubscription()); } catch (e) { loi = e.message; }
+                try { await api('pushOff', { endpoint: sub.endpoint, auth: a }); may = true; } catch (e) { loi = loi || e.message; }
+                if (bo && !may) lsSet(PUSH_OFFQ, JSON.stringify({ e: sub.endpoint, a })); }
+        } catch (e) { loi = loi || e.message; co = true; }
+        setPushBusy(false);
+        if (co && !bo && !may) { showToast('Chưa tắt được, máy này vẫn nhận thông báo: ' + (loi || 'lỗi không rõ') + ' — hãy thử lại khi có mạng', 'error'); return; }
+        lsSet(PUSH_OFF, '1'); setPushMsg(null); setPushSt('off'); showToast('Đã tắt thông báo trên máy này'); };
+    const savePushFull = async full => { setPushBusy(true); try { const x = await api('setPushFull', { full }); setPushFull(!!x.full); showToast(x.full ? 'Thông báo ghi đủ tên, địa chỉ, số tiền' : 'Thông báo chỉ ghi số đơn'); } catch (e) { handleError(e); } finally { setPushBusy(false); } };
     // home: ô nhắc ở trang chủ (đã bật thì ẩn, bấm "Để sau" thì 7 ngày sau mới nhắc lại); không có home: ô trong Cài Đặt
     const pushBox = home => {
         if (!canPush || !pushSt || (home && ((pushOn && !(pushMsg && !pushMsg.ok)) || pushSt === 'none' || pushSt === 'old' || pushLater))) return null;
@@ -5323,12 +5386,15 @@ function App() {
         return h('div', { role: 'region', 'aria-label': 'Thông báo trên máy này', className: `${CARD} p-3.5 lg:p-4 space-y-3 min-w-0` },
             h('div', null, h('h3', { className: 'text-[15px] font-bold text-slate-800' }, h('i', { className: 'fas fa-bell mr-2 text-amber-600' }), 'Thông báo trên máy này'),
                 h('p', { className: 'text-sm text-slate-600 mt-1' }, T),
-                pushBusy && pushOn ? h('p', { role: 'status', className: 'text-sm font-semibold text-slate-700 mt-2' }, 'Đang gửi thử và chờ máy nhận, tối đa khoảng nửa phút…') : pushMsg ? h('p', { role: 'status', className: `text-sm font-semibold mt-2 break-words ${pushMsg.ok ? 'text-emerald-700' : 'text-red-700'}` }, pushMsg.text) : null),
+                pushBusy && pushOn ? h('p', { role: 'status', className: 'text-sm font-semibold text-slate-700 mt-2' }, 'Đang gửi thử và chờ máy nhận, thường vài giây, mạng chậm có thể hơn 1 phút…') : pushMsg ? h('p', { role: 'status', className: `text-sm font-semibold mt-2 break-words ${pushMsg.ok ? 'text-emerald-700' : 'text-red-700'}` }, pushMsg.text) : null),
             pushSt === 'off' || pushOn || home ? h('div', { className: 'flex flex-wrap gap-2' },
                 pushSt === 'off' ? btn(pushBusy ? 'Đang bật…' : 'Bật thông báo', turnPushOn, 'bg-blue-700 text-white') : null,
                 pushOn ? btn('Gửi thử', testPush, 'bg-blue-700 text-white') : null,
                 pushOn ? btn('Tắt', turnPushOff, 'bg-slate-100 text-slate-600') : null,
-                home ? btn(pushOn ? 'Đóng' : 'Để sau', () => { if (pushOn) { setPushMsg(null); return; } lsSet('bh_push_later', String(Date.now() + 7 * 86400000)); setPushLater(true); }, 'bg-slate-100 text-slate-600') : null) : null);
+                home ? btn(pushOn ? 'Đóng' : 'Để sau', () => { if (pushOn) { setPushMsg(null); return; } lsSet('bh_push_later', String(Date.now() + 7 * 86400000)); setPushLater(true); }, 'bg-slate-100 text-slate-600') : null) : null,
+            !home && user.role === 'admin' && pushFull !== null ? h('div', { className: 'pt-3 border-t border-slate-100 space-y-2' },
+                h('p', { className: 'text-sm text-slate-600' }, pushFull ? 'Thông báo trên mọi máy đang ghi đủ tên, địa chỉ, điện thoại khách và số tiền. Ai cầm máy cũng đọc được trên màn hình khóa.' : 'Thông báo trên mọi máy chỉ ghi số đơn và tên nhân viên. Chi tiết phải mở app mới xem được.'),
+                btn(pushFull ? 'Đổi sang ngắn gọn' : 'Đổi sang đầy đủ', () => savePushFull(!pushFull), 'bg-slate-100 text-slate-700')) : null);
     };
     // Bấm vào thông báo của máy: mở đúng màn hình
     useEffect(() => { const go = t => { if (t && tabRef.current(t)) setActiveTab(t); };
@@ -5632,11 +5698,18 @@ function App() {
         if (chk.errorCount) { showToast(`File có ${chk.errorCount} dòng không hợp lệ — chưa nhập gì. ${chk.errors.slice(0, 3).join(' · ')}`, 'error'); return; }
         const sum = Object.keys(chk.summary || {}).map(k => `${COLLECTION_LABEL[k]}: thêm ${chk.summary[k].added}, ghi đè ${chk.summary[k].updated}${chk.summary[k].kept ? `, giữ nguyên ${chk.summary[k].kept}` : ''}`);
         const special = chk.blockCount > 0;
-        if (special && !(await askConfirm(`Chưa nhập gì. File có ${chk.blockCount} chỗ trái quy tắc sổ:\n\n${chk.blocks.slice(0, 6).map(x => '• ' + x).join('\n')}${chk.blockCount > 6 ? `\n• … và ${chk.blockCount - 6} chỗ khác` : ''}\n\nNên bấm Hủy rồi sửa file. Chỉ dùng "Phục hồi đặc biệt" khi bạn chắc chắn cần đưa lại sổ cũ đúng nguyên trạng: báo cáo có thể sai cho tới khi các chỗ trên được sửa.`, 'Phục hồi đặc biệt'))) return;
+        let ownPw = ''; const groups = special ? chk.groups || blockGroups(chk.blocks) : [];
+        if (special) {
+            if (!(await askConfirm(`Chưa nhập gì. File có ${chk.blockCount} chỗ trái quy tắc sổ:\n\n${groups.map(g => `${g.label}: ${g.n}\n${g.ex.slice(0, 3).map(x => '• ' + x).join('\n')}`).join('\n\n')}\n\nNên bấm Hủy rồi sửa file. Chỉ dùng "Phục hồi đặc biệt" khi bạn chắc chắn cần đưa lại sổ cũ đúng nguyên trạng: app sẽ hỏi riêng từng nhóm ở trên và hỏi mật khẩu chủ cửa hàng.`, 'Phục hồi đặc biệt'))) return;
+            for (let i = 0; i < groups.length; i++) { const g = groups[i];
+                if (!(await askConfirm(`Nhóm ${i + 1}/${groups.length}: ${g.label} (${g.n} chỗ)\n\n${g.ex.map(x => '• ' + x).join('\n')}${g.n > g.ex.length ? `\n• … và ${g.n - g.ex.length} chỗ khác` : ''}\n\nVẫn đưa các chỗ này vào sổ? Báo cáo có thể sai cho tới khi chúng được sửa.`, 'Chấp nhận nhóm này'))) return; }
+            ownPw = await new Promise(resolve => setDialog({ message: 'Nhập mật khẩu chủ cửa hàng để phục hồi đặc biệt', input: true, type: 'password', value: '', okText: 'Tiếp tục', resolve }));
+            if (!ownPw) return;
+        }
         if (!(await askConfirm(`${special ? 'PHỤC HỒI ĐẶC BIỆT, bỏ qua ' + chk.blockCount + ' cảnh báo — xác nhận lần 2.\n\n' : ''}Nhập dữ liệu từ ${sourceName}?\n\n${sum.join('\n')}${chk.warnings && chk.warnings.length ? '\n\nLưu ý: ' + chk.warnings.join(' · ') : ''}\n\nBản ghi trùng mã (id) sẽ được ghi đè.${isRemote ? ' Trước khi ghi, các trang bị ghi đè được sao lưu thành trang "Sao lưu …".' : ''}`, 'Nhập dữ liệu'))) return;
         setBusy(true);
         try {
-            const res = await api('bulkImport', { data, hash: chk.hash, ver: chk.ver, ...(special ? { restore: true } : {}) });
+            const res = await api('bulkImport', { data, hash: chk.hash, ver: chk.ver, ...(special ? { restore: true, accept: groups.map(g => g.k), password: ownPw } : {}) });
             const s = Object.keys(res.summary || {}).map(k => `${COLLECTION_LABEL[k]} +${res.summary[k].added}/~${res.summary[k].updated}`).join(', ');
             const bad = Object.keys(res.summary || {}).filter(k => res.summary[k].ok === false);
             showToast(bad.length ? `Đã nhập nhưng số dòng không khớp ở: ${bad.map(k => COLLECTION_LABEL[k]).join(', ')} — hãy kiểm tra trang sao lưu` : 'Nhập dữ liệu xong: ' + s + (res.backups && res.backups.length ? ` · đã sao lưu ${res.backups.length} trang` : ''), bad.length ? 'error' : 'success');
@@ -8822,7 +8895,7 @@ function App() {
             cfgCard('cfgStatus', 'fa-circle-info text-sky-600', 'Trạng Thái', h('span', { className: 'text-[11px] font-semibold text-slate-500 whitespace-nowrap' }, APP_BUILD),
                 h('div', { className: 'space-y-2 text-sm text-slate-600' },
                     h('p', null, 'Đồng bộ lần cuối: ', h('b', null, lastSync || '-')),
-                    histErr ? h('p', { className: 'p-2.5 rounded-xl bg-rose-50 text-rose-700 font-semibold' }, `Có lần sửa / xóa không ghi được vào trang Lịch sử sửa xóa (gần nhất: ${histErr}). Số liệu vẫn đúng, chỉ thiếu dòng lịch sử.`) : null,
+                    histErr ? h('p', { className: 'p-2.5 rounded-xl bg-rose-50 text-rose-700 font-semibold' }, `Có lần sửa / xóa không ghi được vào trang Lịch sử sửa xóa (gần nhất: ${histErr}). Số liệu vẫn đúng. Dòng lịch sử được giữ ở trang ẩn "_cho_lich_su" và tự ghi bù ở lần ghi sổ sau.`) : null,
                     h('p', null, 'Phiên bản: ', h('b', null, APP_BUILD)),
                     isAdmin ? (() => { const ds = doiSoatOf(); // chỗ lệch có sẵn trong sổ: chỉ liệt kê, app không tự sửa
                         return !ds.length ? h('p', null, 'Đối soát sổ: ', h('b', { className: 'text-emerald-700' }, 'chứng từ khớp nhau')) : h('div', { className: 'p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1', role: 'region', 'aria-label': 'Đối soát sổ' },
@@ -8839,7 +8912,7 @@ function App() {
     const dialogView = () => dialog ? h('div', { className: 'fixed inset-0 bg-slate-900/50 z-[60] flex items-center justify-center p-4' },
             h('form', { onSubmit: e => { e.preventDefault(); closeDialog(dialog.input ? dialog.value : true); }, className: 'bg-white rounded-2xl shadow-2xl p-6 w-full max-w-md space-y-4' },
                 h('p', { className: 'text-slate-800 font-semibold whitespace-pre-line' }, dialog.message),
-                dialog.input ? h('input', { autoFocus: true, type: 'text', value: dialog.value, onChange: e => setDialog({ ...dialog, value: e.target.value }), className: INP }) : null,
+                dialog.input ? h('input', { autoFocus: true, type: dialog.type || 'text', 'aria-label': dialog.message, ...(dialog.type === 'password' ? { autoComplete: 'current-password' } : {}), value: dialog.value, onChange: e => setDialog({ ...dialog, value: e.target.value }), className: INP }) : null,
                 h('div', { className: 'flex gap-3' },
                     h('button', { type: 'button', onClick: () => closeDialog(dialog.input ? null : false), className: 'flex-1 py-3 bg-slate-100 font-bold rounded-xl text-slate-600' }, 'Hủy'),
                     dialog.altText ? h('button', { type: 'button', onClick: () => closeDialog('alt'), className: 'flex-1 py-3 bg-slate-100 font-bold rounded-xl text-slate-600' }, dialog.altText) : null,
@@ -8882,7 +8955,7 @@ function App() {
         if (syncState === 'offline') return h('div', { className: 'px-3 py-2 text-xs text-amber-700 flex items-center gap-2' },
             h('i', { className: 'fas fa-wifi' }), `Mất kết nối · ${pendingOps} chờ gửi, sẽ tự gửi lại`);
         if (syncState === 'stuck' && pendingOps) return h('button', { onClick: () => setSyncPanel(true), className: 'text-left px-3 py-2 rounded-xl text-xs text-amber-800 bg-amber-50 flex items-start gap-2' },
-            h('i', { className: 'fas fa-circle-exclamation mt-0.5' }), h('span', null, `Chưa gửi được ${pendingOps} thao tác: ${syncErr}. Tự thử lại sau 15 giây.`));
+            h('i', { className: 'fas fa-circle-exclamation mt-0.5' }), h('span', null, `Chưa gửi được ${pendingOps} thao tác: ${syncErr}. App tự thử lại, chậm nhất 1 phút một lần.`));
         if (pendingOps && syncBad) return h('div', { className: 'px-3 py-2 text-xs text-amber-700 flex items-center gap-2' },
             h('i', { className: 'fas fa-spinner fa-spin' }), `Chưa gửi xong ${pendingOps} thao tác, đang gửi lại…`);
         // Còn phiếu đang gửi bình thường: chỉ đổi chấm sang xám, chữ là giờ đồng bộ gần nhất (vẫn đúng), không nhấp nháy
