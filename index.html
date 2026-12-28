@@ -1489,7 +1489,7 @@ function LogoMark({ size = 40 }) {
 const DEMO_MODE = false;
 const TEST_BUILD = false;
 const EGGS_PER_DAY = 300;
-const APP_BUILD = 'bh-1.39'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const APP_BUILD = 'bh-1.40'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
 const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
 const APP_API = 'bh-1.35'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
 
@@ -5225,12 +5225,13 @@ function App() {
             if (bad) { showToast(`Đơn ${bad.o.no} chỉ còn ${fmt(bad.o.left)} đ`, 'error'); return; }
             const total = items.reduce((a, x) => a + x.amt, 0);
             let bankLeft = pmBankOf(payModal, total), gn = 0; const gid = 'pt' + newId(); // mã 'pt…-1', 'pt…-2': các phiếu của cùng 1 lần thu / trả (payGroupOf)
-            for (const x of items) {
+            // 1 lần thu = 1 nhóm: đủ các đơn hoặc không ghi gì (giống trả nhà cung cấp)
+            if (!(await runGroup(async () => { for (const x of items) {
                 const bank = Math.min(bankLeft, x.amt); bankLeft -= bank;
                 const saved = await saveItem('payments', { id: gid + '-' + (++gn), date: payModal.date || todayStr(), partnerId: String(partner.id), partnerName: partner.name, type: 'customer', amount: x.amt,
                     orderNo: x.o.key, ...uidOf(x.o.key), notes: payModal.notes && payModal.notes !== 'Thu tiền khách hàng' ? payModal.notes : `Thu tiền đơn ${x.o.no}`, staffId: '', debtStaffId: 'none', warehouseId: x.o.wh, bankAmount: bank });
-                if (!saved) return;
-            }
+                if (!saved) return false;
+            } return true; }))) return;
             showToast(`Đã thu ${fmt(total)} đ cho ${items.length} đơn`); setPayModal(blankPay); return;
         }
         const amt = parseVNNumber(payModal.amount);
@@ -7141,6 +7142,7 @@ function App() {
     const deleteOrder = async (key, truoc) => {
         const rs = orderRecsOf(key), ps = orderIdx.pays.get(key) || rejIdx.pays.get(key) || []; if (!rs.length) return;
         const no = rs[0].orderNo || rs[0].ticketNo, hold = rs.filter(r => pairOf(r)), snap = orderSnap(key), exp = expectOf(key);
+        if (rs.some(r => slipQtyOf(records, r.id))) { showToast(`Đơn ${no} đã có phiếu trả hàng — hãy xóa phiếu trả hàng trước (ở Nhật Ký Chung).`, 'error'); return; } // báo ngay, không hỏi rồi mới từ chối
         if (!(await askConfirm(`${truoc ? truoc + '\n' : ''}Xóa đơn ${no}?${ps.length ? ` ${ps.length} khoản thu của đơn này (${fmt(ps.reduce((a, p) => a + num(p.amount), 0))} đ) cũng bị xóa.` : ''} ${hold.length ? `${rs.length > hold.length ? 'Hàng lấy từ kho được cộng lại vào kho, hàng' : 'Hàng'} bán từ số ${stNameOf(hold[0].holdBy)} đang cầm trở lại số ${stNameOf(hold[0].holdBy)} đang cầm.` : 'Hàng sẽ được cộng lại vào kho.'}`, 'Xóa đơn'))) return;
         if (!sameSnap(snap, orderSnapNow(key))) { showToast(`Đơn ${no} vừa được sửa ở nơi khác — chưa xóa. Hãy xem lại đơn rồi xóa nếu vẫn cần.`, 'error'); return; }
         // xóa đơn + các khoản thu của đơn: 1 nhóm (không còn cảnh "đã xóa tiền nhưng còn đơn")
@@ -7253,7 +7255,7 @@ function App() {
         const keep = after.filter(a => a.q > 0); if (!keep.length) { showToast('Không thể trả toàn bộ hàng của đơn — hãy xóa đơn', 'error'); return false; }
         const log = (() => { try { return JSON.parse(keep[0].r.retLog || '[]'); } catch (e) { return []; } })();
         rs.forEach(r => { if (r !== keep[0].r && r.retLog) { try { log.push(...JSON.parse(r.retLog)); } catch (e) { } } });
-        log.push({ date: todayStr(), by: by || '', items: rets.map(x => ({ n: x.name, q: x.q })) });
+        log.push({ date: todayStr(), by: by || '', items: rets.map(x => ({ n: x.name, q: x.q })), t: tag, d: Object.fromEntries(rs.map(r => [String(r.id), num(r.discount)])) }); // t, d: để trả lại đúng như cũ khi xóa phiếu thu (traLaiDon)
         // giảm giá của dòng chia theo số hàng còn lại (đơn giảm theo % hay theo tiền đều giữ đúng giá thực bán / quả)
         const discOf = a => { const q0 = num(a.r.quantity); return Math.min(a.q * num(a.r.price), q0 ? Math.round(num(a.r.discount) * a.q / q0) : 0); };
         const newOD = keep.reduce((s, a) => s + discOf(a), 0);
@@ -7272,6 +7274,43 @@ function App() {
     const retOfPay = p => { try { const a = JSON.parse(p.retQty || '[]'); return Array.isArray(a) ? a.map(x => { const r = records.find(y => String(y.id) === String(x.r)); return { r: String(x.r), q: num(x.q), name: r ? catNameOf(r) : 'Hàng', price: r ? effUnit(r) : 0 }; }) : []; } catch (e) { return []; } };
     // Duyệt báo giao có kèm hàng mang về: trừ đơn trước rồi mới duyệt
     const applyGiaoReturns = async list => { for (const p of list) { const rets = retOfPay(p); if (rets.length && p.orderNo && !(await applyReturn(p.orderNo, rets, 'p' + p.id, whoOf(p), p.collectorId || (staffOfUser(p.createdBy) || {}).id))) return false; } return true; };
+    // Ngược của applyReturn, dùng khi xóa phiếu báo giao ĐÃ DUYỆT có hàng khách trả: nhân viên sẽ báo giao lại từ đầu, để nguyên thì hàng trả bị trừ 2 lần.
+    // null = phiếu không có hàng trả đã trừ; { giu: true } = không tự trả lại được (đã bỏ hẳn 1 dòng, bán từ hàng NV cầm, NV đã nộp hàng đó về kho, kỳ đã khóa sổ); còn lại { rets, run }
+    const traLaiDon = p => {
+        if (!p || p.kind !== 'giao' || !p.orderNo || !isApproved(p)) return null;
+        const rets = retOfPay(p).filter(x => x.q > 0), tag = 'p' + p.id, rs = orderRecsOf(p.orderNo); if (!rets.length || !rs.length) return null;
+        const th = records.filter(r => r.type === 'trahang' && r.retTag === tag), rh = records.filter(r => rets.some(x => String(r.id) === 'rh-' + tag + '-' + x.r));
+        const has = r => String(r.retIds || '').split(',').includes(tag), onDon = rs.some(has);
+        if (!th.length && !onDon) return null;
+        const xoa = async () => { for (const r of [...rh, ...th]) if (!(await removeItem('records', r.id, null, true))) return false; return true; };
+        const khoa = r => lockDate && isLocked(lockDate, r.date);
+        if (th.length) return [...rh, ...th].some(khoa) || rh.some(r => timelineError(records, L, null, r, true)) ? { giu: true, rets } : { rets, run: xoa };
+        const lines = rets.map(x => ({ x, r: rs.find(r => String(r.id) === x.r) }));
+        if (lines.some(({ x, r }) => !r || !has(r) || num(r.returnedQty) < x.q) || [...rs, ...rh].some(khoa) || rh.some(r => timelineError(records, L, null, r, true)) || rs.some(r => pairOf(r) || slipQtyOf(records, r.id))) return { giu: true, rets };
+        const sum = a => a.reduce((t, i) => t + num(i.q), 0), readLog = r => { try { const a = JSON.parse(r.retLog || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+        // phiếu trước bh-1.40 không có mã trong nhật ký trả hàng: nhận ra bằng số lượng
+        const mine = e => e.t ? e.t === tag : (e.items || []).length === rets.length && sum(e.items || []) === sum(rets), dau = rs.flatMap(readLog).find(e => e.t === tag);
+        const next = rs.map(r => { const l = lines.find(y => y.r === r), q0 = num(r.quantity), q = q0 + (l ? l.x.q : 0), d0 = num(r.discount), cu = dau && dau.d ? dau.d[String(r.id)] : undefined;
+            // giảm giá: đúng số cũ nếu từ lúc duyệt chưa ai sửa; không thì chia theo số hàng
+            const disc = !l ? d0 : cu !== undefined && Math.round(num(cu) * q0 / q) === d0 ? num(cu) : Math.min(q * num(r.price), Math.round(d0 * q / q0));
+            return { r, l, q, disc }; }), newOD = next.reduce((t, a) => t + a.disc, 0);
+        return { rets, run: async () => {
+            if (!(await xoa())) return false; // hàng rời tay NV trước, rồi mới lên lại đơn
+            let bo = false;
+            for (const { r, l, q, disc } of next) { if (!l && !has(r)) continue;
+                const upd = { ...r, quantity: q, inputQty: retUnit(r) === 'day' ? Math.round(q / EGGS_PER_DAY * 10000) / 10000 : q, discount: disc, totalPrice: q * num(r.price) - disc, ...(num(r.orderDiscount) ? { orderDiscount: newOD } : {}),
+                    returnedQty: num(r.returnedQty) - (l ? l.x.q : 0), retIds: String(r.retIds || '').split(',').filter(t => t && t !== tag).join(',') };
+                const log = readLog(r), i = log.map(mine).lastIndexOf(true); if (i >= 0 && !bo) { bo = true; log.splice(i, 1); upd.retLog = log.length ? JSON.stringify(log) : ''; }
+                if (!(await saveItem('records', upd))) return false; }
+            return true; } };
+    };
+    const xoaPay = async p => {
+        const b = traLaiDon(p), hang = b ? retText(b.rets) : '';
+        if (!b) return removeItem('payments', p.id, payXoaTxt(p));
+        if (!(await askConfirm(`${payXoaTxt(p)}\n${b.giu ? `Hàng khách trả (${hang}) đã trừ vào đơn và vẫn giữ nguyên: khi báo giao lại, đừng ghi số hàng trả này nữa.` : `Hàng khách trả (${hang}) cũng được ghi lại vào đơn như trước khi giao.`}`, 'Xóa'))) return false;
+        const ok = await runGroup(async () => (await removeItem('payments', p.id, null, true)) && (b.giu || await b.run()));
+        if (ok) showToast('Đã xóa!'); return ok;
+    };
     // Admin ghi trả hàng trực tiếp cho đơn đang giao
     const [retBox, setRetBox] = useState(null); // { key, map, hold: mã NV đang giữ hàng trả ('' = đã về kho) }
     const openRetBox = k => { const r0 = orderRecsOf(k)[0], sid = r0 && r0.shipperId && L.staff.byId[String(r0.shipperId)] ? String(r0.shipperId) : ''; setRetBox({ key: k, map: {}, hold: sid }); };
@@ -8140,7 +8179,7 @@ function App() {
     const payXoaTxt = p => { const a = num(p.amount), tm = p.staffId || p.collectorId ? a - bankPart(p, a) : 0;
         return ['Xóa phiếu thanh toán này?', [payNameOf(p), `${fmt(a)} đ`, p.orderNo ? `đơn ${p.orderNo}` : ''].filter(Boolean).join(' · '), tm > 0 ? `Trong đó ${fmt(tm)} đ tiền mặt là nhân viên thu.` : '', p.kind === 'giao' ? 'Đơn trở lại Đang giao, nhân viên phải báo giao lại.' : ''].filter(Boolean).join('\n'); };
     const nutSua = (p, truoc) => canEdit(user, 'payments', p) && p.kind !== 'hoan' && p.kind !== 'quay' ? iconBtn('fa-pen', () => { if (truoc) truoc(); editPay(p); }, 'text-blue-600', 'Sửa') : null;
-    const nutXoa = p => canRemove(user, 'payments', p) ? iconBtn('fa-trash', () => removeItem('payments', p.id, payXoaTxt(p)), 'text-rose-600', 'Xóa') : null;
+    const nutXoa = p => canRemove(user, 'payments', p) ? iconBtn('fa-trash', () => xoaPay(p), 'text-rose-600', 'Xóa') : null;
     // Nút của 1 dòng tiền bán hàng / trả NCC trong Sổ Quỹ (dòng của fundRowsOf): làm trên phiếu gốc
     const nutTien = x => {
         if (x.pids) { const ps = payments.filter(p => x.pids.includes(String(p.id)));
