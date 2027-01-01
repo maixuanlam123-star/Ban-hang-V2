@@ -41,6 +41,92 @@
         } catch (e) {}
     })();
     </script>
+    <script>
+    /* ---------- TỰ LƯU LỖI (bh-1.43) ----------
+       Nằm trước mọi mã khác và viết kiểu cũ (ES5): thư viện không tải được hay app không chạy nổi thì vẫn ghi được lỗi.
+       Ghi: giờ, số bản, loại máy, màn đang mở, nội dung lỗi đã lọc, chỗ trong mã. KHÔNG ghi: mật khẩu, mã phiên, tên đăng nhập, số liệu, chữ người dùng gõ.
+       Giữ trên máy tối đa MAX lỗi / TO ký tự, đầy thì bỏ lỗi cũ nhất. Có mạng và đã đăng nhập thì gửi ngầm về máy chủ rồi xóa ở máy.
+       Mọi bước đều tự bắt lỗi: phần này hỏng thì app vẫn chạy như không có nó. */
+    window.LOI = (function () {
+        var MAX = 30, TO = 20000, KEY = 'bh_loi@', list = null, noi = null, hen = 0, henLuu = 0, dang = null, tat = false, hut = 0, dem = [], daGui = {}, model = '', os = '', L = { ban: '', man: 'Đang mở app' };
+        try { KEY += /^bhns:/.test(window.name || '') ? window.name : location.pathname.replace(/[^\/]*$/, ''); } catch (e) {}
+        /*@LOC-LOI giống hệt locLoi_ trong Code.gs*/
+        function loc(s, giu) {
+            s = String(s === undefined || s === null ? '' : s).slice(0, 2000).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[địa chỉ]').replace(/[^\s@"'<>]+@[^\s@"'<>]+/g, '[thư]').replace(/(\w)'(t|s|re|ll)\b/g, '$1$2');
+            s = s.replace(/(\w+ )?("[^"]*("|$)|'[^']*('|$)|`[^`]*(`|$)|“[^”]*(”|$))/g, function (m, tr, q) {
+                var t = q.slice(1, -1), ma = /^[\w$.()\[\]?]{1,80}$/.test(t) && !/\d{4}/.test(t);
+                return (tr || '') + (ma && (/^(execute|on) $/.test(tr || '') || (giu && /^(reading|setting|evaluating) $/.test(tr || '') && giu(t))) ? "'" + t + "'" : '…');
+            });
+            return s.replace(/\+?\d[\d .,:\/-]{2,}\d/g, '#').replace(/[\w-]{24,}/g, '#').replace(/\s+/g, ' ').trim().slice(0, 300);
+        }
+        /*@LOC-LOI-HET*/
+        // Chữ trong dấu nháy chỉ được giữ khi đúng là tên biến có trong mã app (không phải dữ liệu)
+        function laMa(t) { try { var x = t.split('.').pop().replace(/\W/g, ''), a = document.scripts; if (!x) return false; for (var i = 0; i < a.length; i++) if (!a[i].src && a[i].text.indexOf('.' + x) >= 0) return true; } catch (e) {} return false; }
+        function cho(st) { // chỗ trong mã: tên hàm + dòng:cột, không lấy địa chỉ hay nội dung
+            var o = []; String(st || '').split('\n').forEach(function (d) { var m = d.match(/:(\d+):(\d+)\)?\s*$/); if (!m || o.length > 5) return;
+                var f = (d.match(/^\s*at (?:async )?(?:new )?([\w$.<>]+) \(/) || d.match(/^([\w$.<>\/]*)@/) || [])[1] || ''; o.push((f ? f.slice(0, 40) + ' ' : '') + m[1] + ':' + m[2]); });
+            return o.join(' < ').slice(0, 300);
+        }
+        function may() {
+            try {
+                var u = navigator.userAgent, v = function (r) { return (u.match(r) || [])[1] || ''; };
+                var h = model || (/iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Máy tính Windows' : /Mac/.test(u) ? 'Máy Mac' : /Linux|X11/.test(u) ? 'Máy tính Linux' : 'Máy khác');
+                var hd = os || (/iPhone|iPad/.test(u) ? 'iOS ' + v(/OS (\d+[_\d]*)/).replace(/_/g, '.') : /Android/.test(u) ? 'Android' : '');
+                var tr = v(/SamsungBrowser\/(\d+)/) ? 'Samsung ' + v(/SamsungBrowser\/(\d+)/) : v(/Edg\/(\d+)/) ? 'Edge ' + v(/Edg\/(\d+)/) : v(/(?:Chrome|CriOS)\/(\d+)/) ? 'Chrome ' + v(/(?:Chrome|CriOS)\/(\d+)/) : v(/Version\/([\d.]+).*Safari/) ? 'Safari ' + v(/Version\/([\d.]+)/) : 'Trình duyệt khác';
+                var app = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+                return [h, hd, tr, app ? 'biểu tượng' : 'trình duyệt', window.innerWidth + '×' + window.innerHeight].filter(Boolean).join(' · ').slice(0, 120);
+            } catch (e) { return 'Không rõ máy'; }
+        }
+        try { if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) navigator.userAgentData.getHighEntropyValues(['model', 'platformVersion']).then(function (x) { model = String(x.model || '').slice(0, 40); if (x.platform === 'Android') os = 'Android ' + String(x.platformVersion || '').split('.')[0]; }).catch(function () {}); } catch (e) {}
+        function ban() { if (L.ban) return L.ban; try { for (var i = 0, a = document.scripts; i < a.length; i++) { var m = a[i].text.match(/const APP_BUILD\s=\s'([\w.-]+)'/); if (m) return m[1]; } } catch (e) {} return ''; }
+        function doc() { if (list) return list; try { list = JSON.parse(localStorage.getItem(KEY)); } catch (e) {} if (!Array.isArray(list)) list = []; return list; }
+        function dau(x) { return [x.man, x.nd, x.cho].join('|'); }
+        function cat() { var s; while (list.length > MAX) list.shift(); while ((s = JSON.stringify(list)).length > TO) list.shift(); return s; }
+        function luu() { henLuu = 0; try { var s = cat(); if (list.length) localStorage.setItem(KEY, s); else localStorage.removeItem(KEY); } catch (e) {} } // bộ nhớ máy đầy / bị chặn: còn bản trong bộ nhớ tạm
+        function ghi(nd, st) {
+            try {
+                nd = loc(nd, laMa); if (!nd || /ResizeObserver loop/.test(nd)) return;
+                var now = Date.now(), x = { t: new Date(now).toISOString(), ban: ban(), may: may(), man: String(L.man || '').slice(0, 60), nd: nd, cho: cho(st), n: 1 }, d = dau(x), l = doc();
+                for (var i = l.length - 1; i >= 0; i--) if (dau(l[i]) === d && l[i].ban === x.ban) { l[i].n++; l[i].t = x.t; if (!henLuu) henLuu = setTimeout(luu, 2000); henGui(4000); return; } // lặp lại: chỉ tăng số lần
+                dem = dem.filter(function (t) { return now - t < 60000; }); if (dem.length >= 20) return; dem.push(now); // lỗi dồn dập: ngừng ghi để không làm chậm máy
+                x.k = now.toString(36) + Math.random().toString(36).slice(2, 8); l.push(x); luu(); henGui(4000);
+            } catch (e) {}
+        }
+        function henGui(ms) { if (hen || tat || !noi) return; hen = setTimeout(function () { hen = 0; gui(); }, ms); }
+        // Gửi ngầm. Không bao giờ ném lỗi; hỏng thì 1 phút, 5 phút, rồi 30 phút thử lại
+        function gui(ngay) {
+            if (dang) return dang; var now = Date.now(), N = noi; if (!N || tat) return Promise.resolve(false);
+            var l = doc().filter(function (x) { return ngay || !daGui[dau(x)] || now - daGui[dau(x)] > 1800000; }).slice(0, 20).map(function (x) { return { k: x.k, t: x.t, ban: x.ban, may: x.may, man: x.man, nd: x.nd, cho: x.cho, n: x.n }; });
+            if (!l.length) { if (list.length) henGui(1800000); return Promise.resolve(true); }
+            var ac = window.AbortController ? new AbortController() : null, han = setTimeout(function () { if (ac) ac.abort(); }, 30000);
+            dang = fetch(N.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'logErr', token: N.token, list: l }), redirect: 'follow', signal: ac ? ac.signal : undefined }).then(function (r) { return r.json(); }).then(function (j) {
+                if (!j.ok) { if (j.code === 'AUTH' || /không hợp lệ/.test(j.error || '')) tat = true; throw 0; } // phiên hết hạn hoặc máy chủ chưa có phần này: giữ ở máy, lần mở sau gửi
+                hut = 0; l.forEach(function (x) { daGui[dau(x)] = Date.now(); });
+                list = doc().filter(function (y) { return !l.some(function (x) { if (x.k !== y.k) return false; if (y.n > x.n) { y.n -= x.n; y.k = Date.now().toString(36) + Math.random().toString(36).slice(2, 8); return false; } return true; }); }); luu(); dang = null; if (list.length) henGui(60000); return true;
+            }).catch(function () { dang = null; hut++; henGui(hut < 2 ? 60000 : hut < 4 ? 300000 : 1800000); return false; }).then(function (r) { clearTimeout(han); return r; });
+            return dang;
+        }
+        L.loc = loc; L.may = may; L.ghi = ghi; L.gui = function () { try { return gui(true); } catch (e) { return Promise.resolve(false); } };
+        L.ds = function () { return doc().slice(); };
+        L.noi = function (x) { try { noi = x; tat = false; if (hen) { clearTimeout(hen); hen = 0; } if (x && doc().length) henGui(10000); } catch (e) {} };
+        // Lỗi đã được app bắt và chỉ hiện thành dòng báo: lỗi lập trình thì vẫn ghi, lời nhắc nghiệp vụ thì không
+        L.nghi = function (m) { try { if (/is not (a function|defined|iterable|an object|a constructor|valid JSON)|Cannot (read|set|access)|Can't find variable|Maximum call stack|out of memory|Minified React|exceeded the quota|Failed to execute/i.test(m)) ghi('Đã báo trên màn: ' + m, ''); } catch (e) {} };
+        try {
+            window.addEventListener('error', function (e) { try {
+                var g = e.target; if (g && g !== window && g.tagName) { if (g.tagName === 'SCRIPT') ghi('Không tải được thư viện ' + String(g.src).split('/').pop().replace(/[?#].*/, '').replace(/[^\w.-]/g, ''), ''); return; }
+                if (/^(chrome|moz|safari-web)-extension:/.test(e.filename || '')) return;
+                var x = e.error; ghi(x && x.message !== undefined ? (x.name || 'Error') + ': ' + x.message : e.message || 'Lỗi không rõ', (x && x.stack) || ('@:' + (e.lineno || 0) + ':' + (e.colno || 0)));
+            } catch (x) {} }, true);
+            window.addEventListener('unhandledrejection', function (e) { try {
+                var x = e.reason; if (x && typeof x.code === 'string') return; // lỗi máy chủ / mạng: đã xét ở chỗ gọi máy chủ
+                ghi('Việc chạy ngầm hỏng: ' + (x && x.message !== undefined ? (x.name || 'Error') + ': ' + x.message : typeof x === 'string' ? x : typeof x), x && x.stack);
+            } catch (y) {} });
+            document.addEventListener('DOMContentLoaded', function () { try { var b = ban(), c = 0; doc().forEach(function (x) { if (!x.ban && Date.now() - Date.parse(x.t) < 60000) { x.ban = b; c = 1; } }); if (c) luu(); } catch (x) {} }); // lỗi xảy ra trước khi đọc tới số bản
+            window.addEventListener('online', function () { if (hen) { clearTimeout(hen); hen = 0; } hut = 0; if (doc().length) henGui(3000); }); window.addEventListener('pagehide', function () { if (henLuu) luu(); });
+        } catch (e) {}
+        return L;
+    })();
+    </script>
     <title>Bán Hàng</title>
     <!-- Giao diện (Tailwind biên dịch sẵn) + biểu tượng: nhúng thẳng, không tải thư viện lúc mở app → mở nhanh.
          Bảng màu "Đỏ – Thổ": đỏ son (Hỏa sinh Thổ) + vàng đất, nâu ấm; tránh xanh lá. Sửa màu ở build/tw.mjs -->
@@ -60,6 +146,7 @@
 .fa-box-open{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 512'%3E%3Cpath fill='currentColor' d='M560.3 237.2c10.4 11.8 28.3 14.4 41.8 5.5 14.7-9.8 18.7-29.7 8.9-44.4l-48-72c-2.8-4.2-6.6-7.7-11.1-10.2L351.4 4.7c-19.3-10.7-42.8-10.7-62.2 0L88.8 116c-5.4 3-9.7 7.4-12.6 12.8L27.7 218.7c-12.6 23.4-3.8 52.5 19.6 65.1l33 17.7 0 53.3c0 23 12.4 44.3 32.4 55.7l176 99.7c19.6 11.1 43.5 11.1 63.1 0l176-99.7c20.1-11.4 32.4-32.6 32.4-55.7l0-117.5zm-240-9.8L170.2 144 320.3 60.6 470.4 144 320.3 227.4zm-41.5 50.2l-21.3 46.2-165.8-88.8 25.4-47.2 161.7 89.8z'/%3E%3C/svg%3E");width:1.25em}
 .fa-briefcase{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath fill='currentColor' d='M200 48l112 0c4.4 0 8 3.6 8 8l0 40-128 0 0-40c0-4.4 3.6-8 8-8zm-56 8l0 40-80 0C28.7 96 0 124.7 0 160l0 96 512 0 0-96c0-35.3-28.7-64-64-64l-80 0 0-40c0-30.9-25.1-56-56-56L200 0c-30.9 0-56 25.1-56 56zM512 304l-192 0 0 16c0 17.7-14.3 32-32 32l-64 0c-17.7 0-32-14.3-32-32l0-16-192 0 0 112c0 35.3 28.7 64 64 64l384 0c35.3 0 64-28.7 64-64l0-112z'/%3E%3C/svg%3E");width:1.0em}
 .fa-broom{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 576 512'%3E%3Cpath fill='currentColor' d='M566.6 54.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-192 192-34.7-34.7c-4.2-4.2-10-6.6-16-6.6-12.5 0-22.6 10.1-22.6 22.6l0 29.1 108.3 108.3 29.1 0c12.5 0 22.6-10.1 22.6-22.6 0-6-2.4-11.8-6.6-16l-34.7-34.7 192-192zM341.1 353.4L222.6 234.9c-42.7-3.7-85.2 11.7-115.8 42.3l-8 8c-22.3 22.3-34.8 52.5-34.8 84 0 6.8 7.1 11.2 13.2 8.2l51.1-25.5c5-2.5 9.5 4.1 5.4 7.9L7.3 473.4C2.7 477.6 0 483.6 0 489.9 0 502.1 9.9 512 22.1 512l173.3 0c38.8 0 75.9-15.4 103.4-42.8 30.6-30.6 45.9-73.1 42.3-115.8z'/%3E%3C/svg%3E");width:1.125em}
+.fa-bug{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 576 512'%3E%3Cpath fill='currentColor' d='M192 96c0-53 43-96 96-96s96 43 96 96l0 3.6c0 15.7-12.7 28.4-28.4 28.4l-135.1 0c-15.7 0-28.4-12.7-28.4-28.4l0-3.6zm345.6 12.8c10.6 14.1 7.7 34.2-6.4 44.8l-97.8 73.3c5.3 8.9 9.3 18.7 11.8 29.1l98.8 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-96 0 0 32c0 2.6-.1 5.3-.2 7.9l83.4 62.5c14.1 10.6 17 30.7 6.4 44.8s-30.7 17-44.8 6.4l-63.1-47.3c-23.2 44.2-66.5 76.2-117.7 83.9L312 280c0-13.3-10.7-24-24-24s-24 10.7-24 24l0 230.2c-51.2-7.7-94.5-39.7-117.7-83.9L83.2 473.6c-14.1 10.6-34.2 7.7-44.8-6.4s-7.7-34.2 6.4-44.8l83.4-62.5c-.1-2.6-.2-5.2-.2-7.9l0-32-96 0c-17.7 0-32-14.3-32-32s14.3-32 32-32l98.8 0c2.5-10.4 6.5-20.2 11.8-29.1L44.8 153.6c-14.1-10.6-17-30.7-6.4-44.8s30.7-17 44.8-6.4L192 184c12.3-5.1 25.8-8 40-8l112 0c14.2 0 27.7 2.8 40 8l108.8-81.6c14.1-10.6 34.2-7.7 44.8 6.4z'/%3E%3C/svg%3E");width:1.125em}
 .fa-building-circle-arrow-right{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 576 512'%3E%3Cpath fill='currentColor' d='M32 64C32 28.7 60.7 0 96 0L352 0c35.3 0 64 28.7 64 64l0 144.7c-35.7 2.9-68.5 15.6-96 35.4l0-4c0-8.8-7.2-16-16-16l-32 0c-8.8 0-16 7.2-16 16l0 32c0 8.8 7.2 16 16 16l4 0c-13.8 19.2-24.1 41-30.1 64.5-1.9-.4-3.9-.5-5.9-.5l-32 0c-17.7 0-32 14.3-32 32l0 80 74.9 0c6.1 17.3 14.6 33.4 25.1 48L96 512c-35.3 0-64-28.7-64-64L32 64zM144 96c-8.8 0-16 7.2-16 16l0 32c0 8.8 7.2 16 16 16l32 0c8.8 0 16-7.2 16-16l0-32c0-8.8-7.2-16-16-16l-32 0zm112 16l0 32c0 8.8 7.2 16 16 16l32 0c8.8 0 16-7.2 16-16l0-32c0-8.8-7.2-16-16-16l-32 0c-8.8 0-16 7.2-16 16zM144 224c-8.8 0-16 7.2-16 16l0 32c0 8.8 7.2 16 16 16l32 0c8.8 0 16-7.2 16-16l0-32c0-8.8-7.2-16-16-16l-32 0zM288 400a144 144 0 1 1 288 0 144 144 0 1 1 -288 0zm140.7-67.3c-6.2 6.2-6.2 16.4 0 22.6l28.7 28.7-89.4 0c-8.8 0-16 7.2-16 16s7.2 16 16 16l89.4 0-28.7 28.7c-6.2 6.2-6.2 16.4 0 22.6s16.4 6.2 22.6 0l56-56c6.2-6.2 6.2-16.4 0-22.6l-56-56c-6.2-6.2-16.4-6.2-22.6 0z'/%3E%3C/svg%3E");width:1.125em}
 .fa-building-columns{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath fill='currentColor' d='M271.9 20.2c-9.8-5.6-21.9-5.6-31.8 0l-224 128c-12.6 7.2-18.8 22-15.1 36S17.5 208 32 208l32 0 0 208 0 0-51.2 38.4C4.7 460.4 0 469.9 0 480 0 497.7 14.3 512 32 512l448 0c17.7 0 32-14.3 32-32 0-10.1-4.7-19.6-12.8-25.6l-51.2-38.4 0-208 32 0c14.5 0 27.2-9.8 30.9-23.8s-2.5-28.8-15.1-36l-224-128zM400 208l0 208-64 0 0-208 64 0zm-112 0l0 208-64 0 0-208 64 0zm-112 0l0 208-64 0 0-208 64 0zM256 96a32 32 0 1 1 0 64 32 32 0 1 1 0-64z'/%3E%3C/svg%3E");width:1.0em}
 .fa-calendar-week{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath fill='currentColor' d='M128 0c17.7 0 32 14.3 32 32l0 32 128 0 0-32c0-17.7 14.3-32 32-32s32 14.3 32 32l0 32 32 0c35.3 0 64 28.7 64 64l0 288c0 35.3-28.7 64-64 64L64 480c-35.3 0-64-28.7-64-64L0 128C0 92.7 28.7 64 64 64l32 0 0-32c0-17.7 14.3-32 32-32zm0 256c-17.7 0-32 14.3-32 32l0 64c0 17.7 14.3 32 32 32l192 0c17.7 0 32-14.3 32-32l0-64c0-17.7-14.3-32-32-32l-192 0z'/%3E%3C/svg%3E");width:0.875em}
@@ -85,6 +172,7 @@
 .fa-cloud-arrow-up{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 576 512'%3E%3Cpath fill='currentColor' d='M144 480c-79.5 0-144-64.5-144-144 0-63.4 41-117.2 97.9-136.5-1.3-7.7-1.9-15.5-1.9-23.5 0-79.5 64.5-144 144-144 55.4 0 103.5 31.3 127.6 77.1 14.2-8.3 30.8-13.1 48.4-13.1 53 0 96 43 96 96 0 15.7-3.8 30.6-10.5 43.7 44 20.3 74.5 64.7 74.5 116.3 0 70.7-57.3 128-128 128l-304 0zM305 191c-9.4-9.4-24.6-9.4-33.9 0l-72 72c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l31-31 0 102.1c0 13.3 10.7 24 24 24s24-10.7 24-24l0-102.1 31 31c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-72-72z'/%3E%3C/svg%3E");width:1.125em}
 .fa-coins{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath fill='currentColor' d='M128 96l0-16c0-44.2 86-80 192-80S512 35.8 512 80l0 16c0 30.6-41.3 57.2-102 70.7-2.4-2.8-4.9-5.5-7.4-8-15.5-15.3-35.5-26.9-56.4-35.5-41.9-17.5-96.5-27.1-154.2-27.1-21.9 0-43.3 1.4-63.8 4.1-.2-1.3-.2-2.7-.2-4.1zM432 353l0-46.2c15.1-3.9 29.3-8.5 42.2-13.9 13.2-5.5 26.1-12.2 37.8-20.3l0 15.4c0 26.8-31.5 50.5-80 65zm0-96l0-33c0-4.5-.4-8.8-1-13 15.5-3.9 30-8.6 43.2-14.2s26.1-12.2 37.8-20.3l0 15.4c0 26.8-31.5 50.5-80 65zM0 240l0-16c0-44.2 86-80 192-80s192 35.8 192 80l0 16c0 44.2-86 80-192 80S0 284.2 0 240zm384 96c0 44.2-86 80-192 80S0 380.2 0 336l0-15.4c11.6 8.1 24.5 14.7 37.8 20.3 41.9 17.5 96.5 27.1 154.2 27.1s112.3-9.7 154.2-27.1c13.2-5.5 26.1-12.2 37.8-20.3l0 15.4zm0 80.6l0 15.4c0 44.2-86 80-192 80S0 476.2 0 432l0-15.4c11.6 8.1 24.5 14.7 37.8 20.3 41.9 17.5 96.5 27.1 154.2 27.1s112.3-9.7 154.2-27.1c13.2-5.5 26.1-12.2 37.8-20.3z'/%3E%3C/svg%3E");width:1.0em}
 .fa-comment-dots{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath fill='currentColor' d='M256 480c141.4 0 256-107.5 256-240S397.4 0 256 0 0 107.5 0 240c0 54.3 19.2 104.3 51.6 144.5L2.8 476.8c-4.8 9-3.3 20 3.6 27.5s17.8 9.8 27.1 5.8l118.4-50.7C183.7 472.6 218.9 480 256 480zM128 208a32 32 0 1 1 0 64 32 32 0 1 1 0-64zm128 0a32 32 0 1 1 0 64 32 32 0 1 1 0-64zm96 32a32 32 0 1 1 64 0 32 32 0 1 1 -64 0z'/%3E%3C/svg%3E");width:1.0em}
+.fa-copy{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath fill='currentColor' d='M192 0c-35.3 0-64 28.7-64 64l0 256c0 35.3 28.7 64 64 64l192 0c35.3 0 64-28.7 64-64l0-200.6c0-17.4-7.1-34.1-19.7-46.2L370.6 17.8C358.7 6.4 342.8 0 326.3 0L192 0zM64 128c-35.3 0-64 28.7-64 64L0 448c0 35.3 28.7 64 64 64l192 0c35.3 0 64-28.7 64-64l0-16-64 0 0 16-192 0 0-256 16 0 0-64-16 0z'/%3E%3C/svg%3E");width:0.875em}
 .fa-crown{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 576 512'%3E%3Cpath fill='currentColor' d='M313 87.2c9.2-7.3 15-18.6 15-31.2 0-22.1-17.9-40-40-40s-40 17.9-40 40c0 12.6 5.9 23.9 15 31.2L194.6 194.8c-10 15.7-31.3 19.6-46.2 8.4L88.9 158.7c4.5-6.4 7.1-14.3 7.1-22.7 0-22.1-17.9-40-40-40s-40 17.9-40 40c0 21.8 17.5 39.6 39.2 40L87.8 393.5c4.7 31.3 31.6 54.5 63.3 54.5l273.8 0c31.7 0 58.6-23.2 63.3-54.5L520.8 176c21.7-.4 39.2-18.2 39.2-40 0-22.1-17.9-40-40-40s-40 17.9-40 40c0 8.4 2.6 16.3 7.1 22.7l-59.4 44.6c-14.9 11.2-36.2 7.3-46.2-8.4L313 87.2z'/%3E%3C/svg%3E");width:1.125em}
 .fa-database{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath fill='currentColor' d='M448 205.8c-14.8 9.8-31.8 17.7-49.5 24-47 16.8-108.7 26.2-174.5 26.2S96.4 246.5 49.5 229.8c-17.6-6.3-34.7-14.2-49.5-24L0 288c0 44.2 100.3 80 224 80s224-35.8 224-80l0-82.2zm0-77.8l0-48C448 35.8 347.7 0 224 0S0 35.8 0 80l0 48c0 44.2 100.3 80 224 80s224-35.8 224-80zM398.5 389.8C351.6 406.5 289.9 416 224 416S96.4 406.5 49.5 389.8c-17.6-6.3-34.7-14.2-49.5-24L0 432c0 44.2 100.3 80 224 80s224-35.8 224-80l0-66.2c-14.8 9.8-31.8 17.7-49.5 24z'/%3E%3C/svg%3E");width:0.875em}
 .fa-dolly{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 576 512'%3E%3Cpath fill='currentColor' d='M32 0C14.3 0 0 14.3 0 32S14.3 64 32 64l72.9 0 92.1 276.2c-22.5 17.6-37 45-37 75.8 0 53 43 96 96 96 52.4 0 95.1-42 96-94.3l202.1-67.4c16.8-5.6 25.8-23.7 20.2-40.5s-23.7-25.8-40.5-20.2L331.8 357c-17.2-22.1-43.9-36.5-74-37L165.7 43.8C156.9 17.6 132.5 0 104.9 0L32 0zM208 416a48 48 0 1 1 96 0 48 48 0 1 1 -96 0zM280.5 89.3c-25.2 8.2-39 35.3-30.8 60.5l39.6 121.7c8.2 25.2 35.3 39 60.5 30.8l121.7-39.6c25.2-8.2 39-35.3 30.8-60.5L462.8 80.5c-8.2-25.2-35.3-39-60.5-30.8L280.5 89.3z'/%3E%3C/svg%3E");width:1.125em}
@@ -96,6 +184,7 @@
 .fa-file-export{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 576 512'%3E%3Cpath fill='currentColor' d='M96.5 0c-35.3 0-64 28.7-64 64l0 384c0 35.3 28.7 64 64 64l256 0c35.3 0 64-28.7 64-64l0-96 78.1 0-31 31c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l72-72c9.4-9.4 9.4-24.6 0-33.9l-72-72c-9.4-9.4-24.6-9.4-33.9 0s-9.4 24.6 0 33.9l31 31-78.1 0 0-133.5c0-17-6.7-33.3-18.7-45.3L291.2 18.7C279.2 6.7 263 0 246 0L96.5 0zM358 176l-93.5 0c-13.3 0-24-10.7-24-24L240.5 58.5 358 176zM224.5 328c0-13.3 10.7-24 24-24l104 0 0 48-104 0c-13.3 0-24-10.7-24-24z'/%3E%3C/svg%3E");width:1.125em}
 .fa-file-import{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 384 512'%3E%3Cpath fill='currentColor' d='M64 0C28.7 0 0 28.7 0 64l0 240 182.1 0-31-31c-9.4-9.4-9.4-24.6 0-33.9s24.6-9.4 33.9 0l72 72c9.4 9.4 9.4 24.6 0 33.9l-72 72c-9.4 9.4-24.6 9.4-33.9 0s-9.4-24.6 0-33.9l31-31-182.1 0 0 96c0 35.3 28.7 64 64 64l256 0c35.3 0 64-28.7 64-64l0-277.5c0-17-6.7-33.3-18.7-45.3L258.7 18.7C246.7 6.7 230.5 0 213.5 0L64 0zM325.5 176L232 176c-13.3 0-24-10.7-24-24L208 58.5 325.5 176z'/%3E%3C/svg%3E");width:0.75em}
 .fa-fill-drip{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 576 512'%3E%3Cpath fill='currentColor' d='M309.7 71.6l-64.4 64.4 33.4 33.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0l-33.4-33.4-96.4 96.4c-2.9 2.9-5.1 6.5-6.3 10.3l321.5 0 53.7-53.7c4.9-4.9 7.6-11.5 7.6-18.3s-2.7-13.5-7.6-18.3L346.3 71.6C341.5 66.7 334.9 64 328 64s-13.5 2.7-18.3 7.6zM58.3 232.4l96.4-96.4-49.4-49.4c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0L200 90.7 264.4 26.3C281.3 9.5 304.1 0 328 0s46.7 9.5 63.6 26.3L517.7 152.4C534.5 169.3 544 192.1 544 216s-9.5 46.7-26.3 63.6L311.6 485.7C294.7 502.5 271.9 512 248 512s-46.7-9.5-63.6-26.3L58.3 359.6C41.5 342.7 32 319.9 32 296s9.5-46.7 26.3-63.6zM512 544c-35.3 0-64-28.7-64-64 0-25.2 32.6-79.6 51.2-108.7 6-9.4 19.5-9.4 25.5 0 18.7 29.1 51.2 83.5 51.2 108.7 0 35.3-28.7 64-64 64z'/%3E%3C/svg%3E");width:1.125em}
+.fa-flask{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath fill='currentColor' d='M288 0L128 0C110.3 0 96 14.3 96 32s14.3 32 32 32L128 215.5 7.5 426.3C2.6 435 0 444.7 0 454.7 0 486.4 25.6 512 57.3 512l333.4 0c31.6 0 57.3-25.6 57.3-57.3 0-10-2.6-19.8-7.5-28.4L320 215.5 320 64c17.7 0 32-14.3 32-32S337.7 0 320 0L288 0zM192 215.5l0-151.5 64 0 0 151.5c0 11.1 2.9 22.1 8.4 31.8l41.6 72.7-164 0 41.6-72.7c5.5-9.7 8.4-20.6 8.4-31.8z'/%3E%3C/svg%3E");width:0.875em}
 .fa-floppy-disk{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 448 512'%3E%3Cpath fill='currentColor' d='M64 32C28.7 32 0 60.7 0 96L0 416c0 35.3 28.7 64 64 64l320 0c35.3 0 64-28.7 64-64l0-242.7c0-17-6.7-33.3-18.7-45.3L352 50.7C340 38.7 323.7 32 306.7 32L64 32zm32 96c0-17.7 14.3-32 32-32l160 0c17.7 0 32 14.3 32 32l0 64c0 17.7-14.3 32-32 32l-160 0c-17.7 0-32-14.3-32-32l0-64zM224 288a64 64 0 1 1 0 128 64 64 0 1 1 0-128z'/%3E%3C/svg%3E");width:0.875em}
 .fa-gas-pump{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath fill='currentColor' d='M32 64C32 28.7 60.7 0 96 0L256 0c35.3 0 64 28.7 64 64l0 192 8 0c48.6 0 88 39.4 88 88l0 32c0 13.3 10.7 24 24 24s24-10.7 24-24l0-154c-27.6-7.1-48-32.2-48-62l0-59.5-25.8-28.3c-8.9-9.8-8.2-25 1.6-33.9s25-8.2 33.9 1.6l71.7 78.8c9.4 10.3 14.6 23.7 14.6 37.7L512 376c0 39.8-32.2 72-72 72s-72-32.2-72-72l0-32c0-22.1-17.9-40-40-40l-8 0 0 161.4c9.3 3.3 16 12.2 16 22.6 0 13.3-10.7 24-24 24L40 512c-13.3 0-24-10.7-24-24 0-10.5 6.7-19.3 16-22.6L32 64zM96 80l0 96c0 8.8 7.2 16 16 16l128 0c8.8 0 16-7.2 16-16l0-96c0-8.8-7.2-16-16-16L112 64c-8.8 0-16 7.2-16 16z'/%3E%3C/svg%3E");width:1.0em}
 .fa-gear{--fa-i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cpath fill='currentColor' d='M195.1 9.5C198.1-5.3 211.2-16 226.4-16l59.8 0c15.2 0 28.3 10.7 31.3 25.5L332 79.5c14.1 6 27.3 13.7 39.3 22.8l67.8-22.5c14.4-4.8 30.2 1.2 37.8 14.4l29.9 51.8c7.6 13.2 4.9 29.8-6.5 39.9L447 233.3c.9 7.4 1.3 15 1.3 22.7s-.5 15.3-1.3 22.7l53.4 47.5c11.4 10.1 14 26.8 6.5 39.9l-29.9 51.8c-7.6 13.1-23.4 19.2-37.8 14.4l-67.8-22.5c-12.1 9.1-25.3 16.7-39.3 22.8l-14.4 69.9c-3.1 14.9-16.2 25.5-31.3 25.5l-59.8 0c-15.2 0-28.3-10.7-31.3-25.5l-14.4-69.9c-14.1-6-27.2-13.7-39.3-22.8L73.5 432.3c-14.4 4.8-30.2-1.2-37.8-14.4L5.8 366.1c-7.6-13.2-4.9-29.8 6.5-39.9l53.4-47.5c-.9-7.4-1.3-15-1.3-22.7s.5-15.3 1.3-22.7L12.3 185.8c-11.4-10.1-14-26.8-6.5-39.9L35.7 94.1c7.6-13.2 23.4-19.2 37.8-14.4l67.8 22.5c12.1-9.1 25.3-16.7 39.3-22.8L195.1 9.5zM256.3 336a80 80 0 1 0 -.6-160 80 80 0 1 0 .6 160z'/%3E%3C/svg%3E");width:1.0em}
@@ -1522,9 +1611,10 @@ function LogoMark({ size = 40 }) {
 const DEMO_MODE = false;
 const TEST_BUILD = false;
 const EGGS_PER_DAY = 300;
-const APP_BUILD = 'bh-1.42'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
+const APP_BUILD = 'bh-1.43'; // số bản hiện trong Cài Đặt — đổi mỗi lần đưa web lên, kể cả khi Code.gs giữ nguyên
 const BACKUP_VERSION = '3.0'; // kiểu file sao lưu JSON — không phải số bản của app (số bản = APP_BUILD)
-const APP_API = 'bh-1.35'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
+const APP_API = 'bh-1.43'; // app gửi kèm mỗi lần gọi; máy chủ bh-1.9 trở lên không cho app cũ hơn ghi sổ
+window.LOI.ban = APP_BUILD;
 
 // ===== Màu sắc giao diện (đổi ở Cấu hình) =====
 // Mọi màu của app đi qua biến CSS --color-*. Mỗi bộ màu gồm 4 nhóm, mỗi nhóm sinh thang 50…950 từ 1 màu gốc:
@@ -3155,6 +3245,8 @@ function drawQrCode(g, text, x, y, size, color) {
    Máy chủ chờ khóa tới 30 giây rồi mới ghi, nên hạn của lệnh ghi phải dài hơn nhiều. Nhập hàng loạt: Google cho chạy tối đa 6 phút. */
 const CALL_WAIT = { ping: 20, peek: 25, login: 45, logout: 20, getAll: 90, batch: 100, opCancel: 100, bulkImport: 370 };
 const waitOf = action => (window.__CALL_WAIT && window.__CALL_WAIT[action]) || (CALL_WAIT[action] || 60) * 1000;
+// Ghi lỗi nối máy chủ: bỏ qua lúc mất mạng hoặc app đang ẩn (điện thoại tự cắt kết nối, không phải lỗi)
+const loiMang = (nd, action) => { if (navigator.onLine !== false && document.visibilityState === 'visible') window.LOI.ghi(`${nd} (việc: ${action})`, ''); };
 async function remoteCall(url, action, payload, token) {
     const ac = typeof AbortController === 'function' ? new AbortController() : null; let late = false;
     const timer = setTimeout(() => { late = true; if (ac) ac.abort(); }, waitOf(action));
@@ -3166,18 +3258,51 @@ async function remoteCall1(url, action, payload, token, ac, late) {
     let res;
     try {
         // text/plain để tránh lỗi CORS preflight của Apps Script
-        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...(payload || {}), action, token, cv: APP_API }), redirect: 'follow', ...(ac ? { signal: ac.signal } : {}) });
+        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...(payload || {}), action, token, cv: APP_API, lx: [window.LOI.man, window.LOI.may(), APP_BUILD] }), redirect: 'follow', ...(ac ? { signal: ac.signal } : {}) });
     } catch (e) {
-        if (late()) throw apiError(lateMsg(action), 'NET');
+        if (late()) { loiMang(`Máy chủ không trả lời sau ${waitOf(action) / 1000} giây`, action); throw apiError(lateMsg(action), 'NET'); }
+        loiMang('Không nối được máy chủ dù máy báo có mạng', action);
         throw apiError('Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.', 'NET');
     }
     let json;
     try { json = await res.json(); } catch (e) {
-        if (late()) throw apiError(lateMsg(action), 'NET');
+        if (late()) { loiMang(`Máy chủ không trả lời sau ${waitOf(action) / 1000} giây`, action); throw apiError(lateMsg(action), 'NET'); }
+        loiMang(`Máy chủ trả về trang lạ (HTTP ${res.status})`, action);
         throw apiError('Máy chủ trả về dữ liệu không hợp lệ. Kiểm tra Web App đã triển khai với quyền "Bất kỳ ai".', 'NET');
     }
-    if (!json.ok) throw apiError(json.error || 'Lỗi máy chủ', json.code);
+    if (!json.ok) { if (json.sys && !json.lg) window.LOI.ghi(`Máy chủ (việc ${action}): ${json.error}`, ''); throw apiError(json.error || 'Lỗi máy chủ', json.code); } // sys: lỗi ngoài dự tính; lg: máy chủ đã tự ghi
     return json;
+}
+
+/* ---------- CÀI ĐẶT → LỖI CỦA APP (chỉ chủ cửa hàng) ---------- */
+const loiGio = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' }); };
+const loiChu = l => [`LỖI CỦA APP BÁN HÀNG · xuất lúc ${loiGio(Date.now())} · ${l.length} lỗi`].concat(l.map((x, i) => `\n${i + 1}. ${loiGio(x.t)} · ${x.noi === 'srv' ? 'Máy chủ' : 'App'} · ${x.ban || 'không rõ bản'}${x.n > 1 ? ` · ${x.n} lần` : ''}\n   Máy: ${x.may || 'không rõ'}\n   Màn: ${x.man || 'không rõ'}\n   Lỗi: ${x.nd}${x.cho ? `\n   Chỗ trong mã: ${x.cho}` : ''}`)).join('\n');
+function LoiBox({ api, isRemote, toast }) {
+    const [ds, setDs] = useState(null), [nhac, setNhac] = useState(''), [ban, setBan] = useState(false), [so, setSo] = useState(10), song = useRef(true);
+    const tai = async () => {
+        setBan(true); let l = [], n = '';
+        try { if (isRemote) { await window.LOI.gui(); l = (await api('errLog', {})).list || []; } } catch (e) { n = /Hành động không hợp lệ/.test(e.message || '') ? 'Máy chủ chưa có phần lưu lỗi. Đang hiện lỗi của riêng máy này.' : 'Chưa tải được lỗi từ máy chủ. Đang hiện lỗi của riêng máy này.'; }
+        l = window.LOI.ds().map(x => ({ ...x, cho_gui: isRemote })).concat(l).sort((a, b) => a.t < b.t ? 1 : -1);
+        if (song.current) { setDs(l); setNhac(n); setBan(false); }
+    };
+    useEffect(() => { song.current = true; tai(); return () => { song.current = false; }; }, []);
+    const thu = async () => { setBan(true); setTimeout(() => { throw new Error('Lỗi thử do chủ cửa hàng bấm nút'); }, 0); if (isRemote) { try { await api('errTest', {}); } catch (e) { } } await new Promise(r => setTimeout(r, 300)); await tai(); toast('Đã tạo lỗi thử. Lỗi nằm đầu danh sách.'); };
+    const chep = async () => { const s = loiChu(ds); try { await navigator.clipboard.writeText(s); } catch (e) { const t = document.createElement('textarea'); t.value = s; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select(); const ok = document.execCommand('copy'); t.remove(); if (!ok) { toast('Máy không cho chép. Hãy bấm Lưu file.', 'error'); return; } } toast('Đã chép. Dán vào khung chat cho trợ lý.'); };
+    const luu = () => { const a = document.createElement('a'), url = URL.createObjectURL(new Blob([loiChu(ds)], { type: 'text/plain;charset=utf-8' })); a.href = url; a.download = `Loi_app_${todayStr()}.txt`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000); };
+    const nut = (ic, t, f, off) => h('button', { type: 'button', disabled: ban || off, onClick: f, className: 'min-h-[44px] px-4 py-2 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-700 disabled:opacity-50' }, h('i', { className: `fas ${ic} mr-2` }), t);
+    const rong = !ds || !ds.length;
+    return h('div', { className: 'space-y-3', role: 'region', 'aria-label': 'Lỗi của app' },
+        h('p', { className: 'text-sm text-slate-600' }, 'App tự ghi lại khi có lỗi. Không ghi mật khẩu, tin nhắn hay số liệu bán hàng. Chỉ tài khoản chủ cửa hàng xem được. Giữ 400 đến 500 lỗi mới nhất, lỗi cũ tự bỏ.'),
+        h('div', { className: 'flex flex-wrap gap-2' }, nut('fa-copy', 'Chép cho trợ lý', chep, rong), nut('fa-download', 'Lưu file', luu, rong), nut('fa-rotate', 'Tải lại', tai), nut('fa-flask', 'Tạo lỗi thử', thu)),
+        nhac ? h('p', { role: 'alert', className: 'p-2.5 rounded-xl bg-amber-50 text-amber-900 text-sm font-semibold' }, nhac) : null,
+        !ds ? h('p', { className: 'text-sm text-slate-500' }, 'Đang tải...') : !ds.length ? h('p', { className: 'p-3 rounded-xl bg-emerald-50 text-emerald-800 text-sm font-semibold' }, h('i', { className: 'fas fa-circle-check mr-2' }), 'Chưa có lỗi nào.')
+            : h('div', { className: 'space-y-2' }, ds.slice(0, so).map((x, i) => h('div', { key: x.k || i, 'data-loi': x.noi === 'srv' ? 'srv' : 'app', className: 'p-3 rounded-xl border border-slate-200 space-y-1 min-w-0' },
+                h('div', { className: 'flex flex-wrap items-center gap-2 text-xs font-bold text-slate-500' }, h('span', null, `${i + 1}.`), h('span', null, loiGio(x.t)),
+                    h('span', { className: `px-2 py-0.5 rounded-full ${x.noi === 'srv' ? 'bg-amber-100 text-amber-800' : 'bg-blue-50 text-blue-800'}` }, x.noi === 'srv' ? 'Máy chủ' : 'App'), h('span', null, x.ban || 'không rõ bản'), x.n > 1 ? h('span', null, `${x.n} lần`) : null, x.cho_gui ? h('span', null, 'chưa gửi') : null),
+                h('p', { className: 'text-sm font-bold text-rose-700 break-words' }, x.nd),
+                h('p', { className: 'text-xs text-slate-600 break-words' }, `Màn: ${x.man || 'không rõ'}`), h('p', { className: 'text-xs text-slate-600 break-words' }, `Máy: ${x.may || 'không rõ'}`),
+                x.cho ? h('p', { className: 'text-[11px] text-slate-500 break-words' }, `Chỗ trong mã: ${x.cho}`) : null)),
+                ds.length > so ? h('button', { type: 'button', onClick: () => setSo(so + 20), className: 'w-full min-h-[44px] rounded-xl bg-slate-100 text-sm font-bold text-slate-700' }, `Xem thêm (còn ${ds.length - so})`) : null));
 }
 
 const LOCAL_DB_KEY = DEMO_MODE ? 'bh_demo_db_v2' : 'bh_local_db_v2';
@@ -4157,6 +4282,7 @@ function App() {
     const [mobileNav, setMobileNav] = useState(false);
 
     const [activeTab, setActiveTab] = useState(UI0.activeTab || 'home');
+    window.LOI.man = !session ? 'Đăng nhập' : activeTab === 'home' ? 'Trang chủ' : activeTab === 'cauhinh' ? 'Cài Đặt' : (TABS.find(t => t.id === activeTab) || {}).label || activeTab; // tự lưu lỗi: màn đang mở
     const [infoSubTab, setInfoSubTab] = useState(UI0.infoSubTab || 'warehouses');
     // Tài khoản NV: danh sách NV đã có mật khẩu (admin), hộp đặt mật khẩu NV, form tự đổi mật khẩu
     const [staffPwIds, setStaffPwIds] = useState(null);
@@ -4229,6 +4355,7 @@ function App() {
     const askConfirm = (message, okText, altText) => new Promise(resolve => setDialog({ message, okText, altText, resolve })); // altText: nút thứ 3, trả về 'alt'
     const closeDialog = result => { if (dialog) dialog.resolve(result); setDialog(null); };
     const showToast = (message, type = 'success') => {
+        if (type === 'error') window.LOI.nghi(message);
         setToast({ show: true, message, type });
         clearTimeout(window.__toastTimer);
         window.__toastTimer = setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3500);
@@ -4270,6 +4397,7 @@ function App() {
         return srvVerOk(v);
     };
     useEffect(() => { if (!isRemote || !session || DEMO_MODE) return; srvRef.current = ''; checkServer().catch(() => { }); }, [session && session.token, apiUrl]);
+    useEffect(() => { window.LOI.noi(isRemote && session && !DEMO_MODE ? { url: apiUrl, token: session.token } : null); }, [isRemote, session && session.token, apiUrl]); // tự lưu lỗi: nơi gửi
     const oldServerBox = () => oldServer ? h('p', { role: 'alert', className: 'p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-semibold' },
         h('i', { className: 'fas fa-triangle-exclamation mr-1.5' }), `Code.gs trên Google đang là ${serverVer}. ` + OLD_SERVER_MSG.replace('Máy chủ đang chạy Code.gs bản cũ nên chưa kiểm tra được sổ sách (tồn kho, sửa trùng, ghi nguyên nhóm). ', '')) : null;
 
@@ -9275,6 +9403,7 @@ function App() {
                                 h('td', { className: 'p-3 text-center' },
                                     h('button', { onClick: () => handleRelink(u), disabled: busy, className: 'px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-lg font-bold text-xs disabled:opacity-60' }, 'Gán')));
                         }))),
+            isAdmin && !DEMO_MODE ? cfgCard('cfgLoi', 'fa-bug text-rose-600', 'Lỗi Của App', null, h(LoiBox, { key: 'loi', api, isRemote, toast: showToast })) : null,
             cfgCard('cfgStatus', 'fa-circle-info text-sky-600', 'Trạng Thái', h('span', { className: 'text-[11px] font-semibold text-slate-500 whitespace-nowrap' }, APP_BUILD),
                 h('div', { className: 'space-y-2 text-sm text-slate-600' },
                     h('p', null, 'Đồng bộ lần cuối: ', h('b', null, lastSync || '-')),
